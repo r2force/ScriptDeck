@@ -1,0 +1,49 @@
+<Window x:Class="ScriptDeck.Desktop.Dialogs.PickButtonWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:ScriptDeck.Desktop.Controls"
+        Title="Выберите кнопку"
+        Width="440" SizeToContent="Height" MaxHeight="560"
+        Background="{StaticResource BgBrush}"
+        WindowStyle="ToolWindow"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        FontFamily="Segoe UI" FontSize="14"
+        ShowInTaskbar="False">
+    <Border Background="{StaticResource PanelBrush}"
+            BorderBrush="{StaticResource LineBrush}"
+            BorderThickness="1"
+            CornerRadius="14"
+            Padding="24,20">
+        <StackPanel>
+            <TextBlock x:Name="TitleText" Style="{StaticResource H2}" Margin="0,0,0,14" />
+            <ScrollViewer MaxHeight="420" VerticalScrollBarVisibility="Auto">
+                <ItemsControl x:Name="List">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Style="{StaticResource ToolButton}"
+                                    Height="52"
+                                    HorizontalContentAlignment="Left"
+                                    Margin="0,0,0,8"
+                                    Click="Item_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <controls:Icon Width="24" Height="24"
+                                                   Kind="{Binding IconKind}"
+                                                   Foreground="{Binding ColorBrush}"
+                                                   VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Label}"
+                                               VerticalAlignment="Center"
+                                               Margin="12,0,0,0"
+                                               FontSize="15" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+            <Button Content="Отмена" Style="{StaticResource ToolButton}" Height="38"
+                    HorizontalAlignment="Right" Margin="0,12,0,0"
+                    IsCancel="True" Click="Cancel_Click" />
+        </StackPanel>
+    </Border>
+</Window>

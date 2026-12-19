@@ -1,0 +1,61 @@
+<UserControl x:Class="ScriptDeck.Desktop.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:ScriptDeck.Desktop.Controls">
+    <StackPanel>
+        <TextBlock Text="Настройки" Style="{StaticResource H1}" />
+
+        <Border Style="{StaticResource Panel}">
+            <StackPanel>
+                <Grid Margin="0,0,0,14">
+                    <TextBlock Text="Размер сетки" Foreground="#e5e6eb" FontSize="15"
+                               VerticalAlignment="Center" />
+                    <Button Style="{StaticResource ToolButton}" Height="38"
+                            HorizontalAlignment="Right" Command="{Binding Settings.OpenSizeCommand}">
+                        <StackPanel Orientation="Horizontal">
+                            <controls:Icon Kind="Grid2X2" Width="16" Height="16"
+                                           Foreground="#a7aab7" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Settings.GridSizeText}" Margin="8,0,0,0"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,0,0,14" />
+
+                <Grid Margin="0,0,0,14">
+                    <TextBlock Text="Подтверждать ручной запуск" Foreground="#e5e6eb" FontSize="15"
+                               VerticalAlignment="Center" />
+                    <CheckBox HorizontalAlignment="Right" VerticalAlignment="Center"
+                              IsChecked="{Binding Settings.ConfirmManualRuns}" />
+                </Grid>
+
+                <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,0,0,14" />
+
+                <Grid Margin="0,0,0,14">
+                    <TextBlock Text="Папка данных" Foreground="#e5e6eb" FontSize="15"
+                               VerticalAlignment="Center" />
+                    <Button Style="{StaticResource ToolButton}" Height="38"
+                            HorizontalAlignment="Right" Command="{Binding Settings.OpenFolderCommand}">
+                        <StackPanel Orientation="Horizontal">
+                            <controls:Icon Kind="FolderOpen" Width="16" Height="16"
+                                           Foreground="#a7aab7" VerticalAlignment="Center" />
+                            <TextBlock Text="Открыть" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+                <TextBlock Style="{StaticResource Mono}" FontSize="12"
+                           Text="{Binding Settings.DataFolderText}" TextWrapping="Wrap" Margin="0,0,0,16" />
+
+                <TextBlock Style="{StaticResource Body}" FontSize="13"
+                           Text="{Binding Settings.NotesText}" Margin="0,0,0,16" />
+
+                <Button Content="Восстановить примеры" Style="{StaticResource DangerButton}"
+                        HorizontalAlignment="Left" Command="{Binding Settings.ResetCommand}" />
+
+                <TextBlock Style="{StaticResource Muted}" Margin="0,18,0,0" FontSize="12.5"
+                           Text="{Binding Settings.VersionText}" />
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>
