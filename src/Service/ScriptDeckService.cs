@@ -15,8 +15,8 @@ public sealed class ScriptDeckService : ServiceBase
     {
         ServiceName = ServiceNames.ServiceName;
         CanStop = true;
-        CanPauseAndShutdown = false; // shutdown (выключение компьютера) is out of scope for v1
-        CanShutdown = false;
+        CanPauseAndContinue = false; // pause/continue is out of scope for v1
+        CanShutdown = false; // shutdown (выключение компьютера) is out of scope for v1
         CanHandleSessionChangeEvent = true;
     }
 

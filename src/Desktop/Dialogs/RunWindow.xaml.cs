@@ -168,7 +168,7 @@ public partial class RunWindow : Window
             // Cancel the run and close as soon as it finishes.
             _closeAfterRun = true;
             e.Cancel = true;
-            CancelButton_Click(this, EventArgs.Empty);
+            CancelButton_Click(this, new RoutedEventArgs());
             return;
         }
 
@@ -191,7 +191,7 @@ public partial class RunWindow : Window
         if (_running)
         {
             _closeAfterRun = true;
-            CancelButton_Click(this, EventArgs.Empty);
+            CancelButton_Click(this, new RoutedEventArgs());
             return;
         }
 
