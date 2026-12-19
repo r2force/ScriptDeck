@@ -1,1 +1,12 @@
 .idea
+.vs/
+bin/
+obj/
+TestResults/
+staging/
+*.user
+*.suo
+*.tmp
+*.bak
+*.corrupt-*
+.DS_Store
