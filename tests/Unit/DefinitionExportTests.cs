@@ -64,7 +64,7 @@ public class DefinitionExportTests
 
         Assert.All(exported.Buttons, b =>
         {
-            Assert.False(string.IsNullOrWhiteSpace(b.Id));
+            Assert.NotEqual(Guid.Empty, b.Id);
             Assert.False(string.IsNullOrWhiteSpace(b.Label));
             Assert.True(b.Row >= 0 && b.Column >= 0);
         });

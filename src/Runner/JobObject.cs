@@ -9,7 +9,7 @@ namespace ScriptDeck.Runner;
 /// </summary>
 public sealed class JobObject : IDisposable
 {
-    private const int JobObjectExtendedLimitInformation = 9;
+    private const int InfoClassExtendedLimit = 9; // JobObjectInfoClass
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
 
     private IntPtr _handle;
@@ -28,7 +28,7 @@ public sealed class JobObject : IDisposable
             LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
 
-        if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformation, ref info,
+        if (!SetInformationJobObject(handle, InfoClassExtendedLimit, ref info,
                 (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>()))
         {
             CloseHandle(handle);

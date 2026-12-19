@@ -157,7 +157,7 @@ public partial class MainWindow : Window
                     $"{b.Label}\r\n" +
                     $"  запуск: {trigger}{schedule}\r\n" +
                     $"  интерпретатор: {b.Interpreter} · тайм-аут: {b.TimeoutSeconds} с\r\n" +
-                    $"  каталог: {string.IsNullOrWhiteSpace(b.WorkingDirectory) ? "(по умолчанию)" : b.WorkingDirectory}\r\n" +
+                    $"  каталог: {(string.IsNullOrWhiteSpace(b.WorkingDirectory) ? "(по умолчанию)" : b.WorkingDirectory)}\r\n" +
                     $"  права: служба {ServiceNames.VirtualAccount} (без ввода пользователя, Session 0)\r\n" +
                     $"  скрипт: {firstLine}");
             }
