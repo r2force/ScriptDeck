@@ -31,7 +31,7 @@ public static class StatusPipeClient
 
         try
         {
-            await pipe.ConnectAsync(timeout.Token);
+            await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -47,14 +47,14 @@ public static class StatusPipeClient
         if (request.Length > PipeProtocol.MaxMessageBytes)
             return null;
 
-        await pipe.WriteAsync(request, timeout.Token);
-        await pipe.FlushAsync(timeout.Token);
+        await pipe.WriteAsync(request, timeout.Token).ConfigureAwait(false);
+        await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
 
         using var ms = new MemoryStream();
         var buffer = new byte[4096];
         while (ms.Length < PipeProtocol.MaxMessageBytes)
         {
-            var read = await pipe.ReadAsync(buffer, timeout.Token);
+            var read = await pipe.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
             if (read <= 0)
                 break;
             ms.Write(buffer, 0, read);

@@ -24,6 +24,20 @@ public partial class App : Application
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
+
+        if (_smokeMode)
+        {
+            // Watchdog: if the window never becomes ready (Loaded/NotifyReady not
+            // reached), fail instead of hanging the CI job forever.
+            var watchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+            watchdog.Tick += (_, _) =>
+            {
+                watchdog.Stop();
+                Console.Error.WriteLine("smoke watchdog: window never became ready within 60s");
+                Environment.Exit(1);
+            };
+            watchdog.Start();
+        }
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
