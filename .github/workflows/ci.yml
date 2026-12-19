@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: build / test / package
+    runs-on: windows-2025
+
+    steps:
+      # ---------------------------------------------------------------- setup
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.100'
+
+      - name: Restore
+        run: dotnet restore ScriptDeck.sln
+
+      - name: Build (Release)
+        run: dotnet build ScriptDeck.sln -c Release --no-restore
+
+      # ---------------------------------------------------------------- tests
+      - name: Unit tests
+        run: >
+          dotnet test tests/Unit/Unit.csproj -c Release --no-build
+          --logger "trx;LogFileName=unit.trx"
+          --results-directory TestResults
+
+      - name: Windows integration tests
+        run: >
+          dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build
+          --logger "trx;LogFileName=integration.trx"
+          --results-directory TestResults
+
+      - name: Upload test results (TRX)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ github.sha }}
+          path: TestResults/*.trx
+          if-no-files-found: error
+          retention-days: 30
+
+      # -------------------------------------------------------- publish+smoke
+      - name: Publish self-contained win-x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'staging/ScriptDeck'
+          foreach ($proj in 'src/Desktop/Desktop.csproj', 'src/Service/Service.csproj', 'src/Admin/Admin.csproj') {
+            dotnet publish $proj -c Release -r win-x64 --self-contained true -o $out
+            if ($LASTEXITCODE -ne 0) { throw "publish failed: $proj ($LASTEXITCODE)" }
+          }
+
+      - name: Smoke — Service and Desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'staging/ScriptDeck/ScriptDeck.Service.exe'
+          & $exe --smoke
+          if ($LASTEXITCODE -ne 0) { throw "service --smoke failed: $LASTEXITCODE" }
+
+          $desktop = 'staging/ScriptDeck/ScriptDeck.exe'
+          & $desktop --smoke
+          if ($LASTEXITCODE -ne 0) { throw "desktop --smoke failed: $LASTEXITCODE" }
+
+      # ------------------------------------------------------------- artifact
+      - name: Checksums + artifact name
+        id: pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path 'staging/ScriptDeck' -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+            Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash *$($f.Name)"
+          }
+          Set-Content -Path 'staging/ScriptDeck/SHA256SUMS.txt' -Value $lines -Encoding ascii
+          $short = $env:GITHUB_SHA.Substring(0, 7)
+          "name=ScriptDeck-win-x64-$short" >> $env:GITHUB_OUTPUT
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: staging/ScriptDeck/
+          if-no-files-found: error
+          retention-days: 30
