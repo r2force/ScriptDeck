@@ -51,6 +51,9 @@ internal static class PowerShellPolicy
             CreateNoWindow = true,
         };
 
+        // See ScriptRunner: a PS7-inherited PSModulePath breaks 5.1 module autoload.
+        psi.Environment.Remove("PSModulePath");
+
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("failed to start powershell");
         var output = process.StandardOutput.ReadToEnd();

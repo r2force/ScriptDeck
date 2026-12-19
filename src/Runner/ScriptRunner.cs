@@ -198,6 +198,12 @@ public static partial class ScriptRunner
         psi.RedirectStandardOutput = true;
         psi.RedirectStandardError = true;
 
+        // If the parent process was started from PowerShell 7 (dev terminal, CI step),
+        // its PSModulePath lists PS7 module folders first and Windows PowerShell 5.1
+        // then fails to load Microsoft.PowerShell.Security (CouldNotAutoloadMatchingModule).
+        // Removing the variable makes 5.1 rebuild its default module path from the registry.
+        psi.Environment.Remove("PSModulePath");
+
         var timeoutSeconds = button.TimeoutSeconds >= 1 ? button.TimeoutSeconds : 300;
 
         using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
