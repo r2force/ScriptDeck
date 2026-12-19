@@ -1,0 +1,86 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.ServiceProcess;
+using ScriptDeck.Core;
+using ScriptDeck.Core.Storage;
+using ScriptDeck.Desktop.ViewModels;
+
+namespace ScriptDeck.Desktop.Services;
+
+/// <summary>
+/// Bridge to SCM state and to the elevated Admin tool. Every state-changing operation
+/// (install/update/start/stop/uninstall/publish) is delegated to ScriptDeck.Admin.exe with
+/// UAC — the main window never elevates itself (plan §5).
+/// </summary>
+public static class ServiceAdminController
+{
+    public static ServiceDisplayState QueryState()
+    {
+        try
+        {
+            using var sc = new ServiceController(ServiceNames.ServiceName);
+            return sc.Status switch
+            {
+                ServiceControllerStatus.Running => ServiceDisplayState.Running,
+                ServiceControllerStatus.Stopped => ServiceDisplayState.Stopped,
+                _ => ServiceDisplayState.Unknown,
+            };
+        }
+        catch (InvalidOperationException)
+        {
+            return ServiceDisplayState.NotInstalled;
+        }
+        catch
+        {
+            return ServiceDisplayState.Unknown;
+        }
+    }
+
+    public static bool IsInstalled() => QueryState() != ServiceDisplayState.NotInstalled;
+
+    public static bool IsInstalledLocation() =>
+        AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
+            .StartsWith(DataPaths.ProgramFilesRoot, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Prefer the Admin next to this Desktop (matching package version), then the
+    /// installed copy in Program Files.</summary>
+    public static string? FindAdminExe()
+    {
+        var sibling = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Admin", "ScriptDeck.Admin.exe"));
+        if (File.Exists(sibling))
+            return sibling;
+
+        var installed = Path.Combine(DataPaths.InstalledAdminDir, "ScriptDeck.Admin.exe");
+        return File.Exists(installed) ? installed : null;
+    }
+
+    /// <summary>Launch elevated Admin with the given arguments; returns its exit code
+    /// (-1 when the user cancelled the UAC prompt).</summary>
+    public static int RunAdmin(string arguments)
+    {
+        var exe = FindAdminExe()
+            ?? throw new InvalidOperationException(
+                "ScriptDeck.Admin.exe не найден. Распакуйте пакет целиком (Desktop, Service, Admin рядом).");
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            Arguments = arguments,
+            UseShellExecute = true,
+            Verb = "runas",
+        };
+
+        try
+        {
+            using var process = Process.Start(psi)
+                ?? throw new InvalidOperationException("Не удалось запустить Admin.");
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            return -1; // ERROR_CANCELLED — UAC declined
+        }
+    }
+}

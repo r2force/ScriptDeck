@@ -1,0 +1,209 @@
+using Microsoft.Data.Sqlite;
+using ScriptDeck.Core.Model;
+
+namespace ScriptDeck.Service;
+
+/// <summary>
+/// SQLite state of the service: atomic run reservations (dedup), background run history and
+/// schedule state. Lives in ProgramData\ScriptDeck\state — writable only by the service (plan §6/§7).
+/// </summary>
+public sealed class ServiceStateStore : IDisposable
+{
+    private readonly SqliteConnection _conn;
+
+    public ServiceStateStore(string? dbPath = null)
+    {
+        var path = dbPath ?? Core.Storage.DataPaths.ServiceStateDb;
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        _conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString());
+        _conn.Open();
+        using (var pragma = _conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA journal_mode=WAL;";
+            pragma.ExecuteNonQuery();
+        }
+
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText =
+            """
+            CREATE TABLE IF NOT EXISTS runs (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                button_id    TEXT    NOT NULL,
+                button_label TEXT    NOT NULL,
+                source       TEXT    NOT NULL,
+                status       TEXT    NOT NULL,
+                started_utc  TEXT    NOT NULL,
+                finished_utc TEXT,
+                duration_ms  INTEGER,
+                exit_code    INTEGER,
+                error        TEXT
+            );
+            CREATE INDEX IF NOT EXISTS ix_runs_started ON runs(started_utc);
+
+            CREATE TABLE IF NOT EXISTS dedup (
+                key          TEXT PRIMARY KEY,
+                reserved_utc TEXT NOT NULL,
+                outcome      TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS schedule_state (
+                task_id            TEXT PRIMARY KEY,
+                last_fire_utc      TEXT,
+                next_fire_utc      TEXT,
+                definition_version INTEGER NOT NULL DEFAULT 1
+            );
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Atomically reserves a run before it starts (plan §7). False = duplicate.</summary>
+    public bool TryReserve(string key)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "INSERT OR IGNORE INTO dedup (key, reserved_utc, outcome) VALUES ($k, $t, NULL);";
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("O"));
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
+    public void MarkReservation(string key, string outcome)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE dedup SET outcome = $o WHERE key = $k;";
+        cmd.Parameters.AddWithValue("$o", outcome);
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.ExecuteNonQuery();
+    }
+
+    public long BeginRun(ScriptButton button, RunSource source)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText =
+            """
+            INSERT INTO runs (button_id, button_label, source, status, started_utc)
+            VALUES ($id, $label, $source, 'Running', $started);
+            SELECT last_insert_rowid();
+            """;
+        cmd.Parameters.AddWithValue("$id", button.Id.ToString());
+        cmd.Parameters.AddWithValue("$label", button.Label);
+        cmd.Parameters.AddWithValue("$source", source.ToString());
+        cmd.Parameters.AddWithValue("$started", DateTime.UtcNow.ToString("O"));
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
+    public void FinishRun(long id, RunOutcome outcome)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText =
+            """
+            UPDATE runs SET
+                status       = $status,
+                finished_utc = $finished,
+                duration_ms  = $duration,
+                exit_code    = $exit,
+                error        = $error
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$status", outcome.Status.ToString());
+        cmd.Parameters.AddWithValue("$finished", outcome.FinishedUtc.ToString("O"));
+        cmd.Parameters.AddWithValue("$duration", (long)outcome.Duration.TotalMilliseconds);
+        cmd.Parameters.AddWithValue("$exit", outcome.ExitCode ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$error", Truncate(outcome.Error, 1000) ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Called when the service stops with a run still marked Running — mark interrupted.</summary>
+    public int MarkInterruptedRuns()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText =
+            """
+            UPDATE runs SET status = 'Cancelled', error = 'Служба остановлена во время выполнения'
+            WHERE status = 'Running';
+            """;
+        return cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<RunRecord> GetRecent(int limit = 50)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText =
+            """
+            SELECT id, button_id, button_label, source, status, started_utc, finished_utc, duration_ms, exit_code, error
+            FROM runs ORDER BY id DESC LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$limit", limit);
+        var list = new List<RunRecord>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new RunRecord
+            {
+                Id = reader.GetInt64(0),
+                ButtonId = reader.GetString(1),
+                ButtonLabel = reader.GetString(2),
+                Source = Enum.Parse<RunSource>(reader.GetString(3)),
+                Status = Enum.Parse<RunStatus>(reader.GetString(4)),
+                StartedUtc = DateTime.Parse(reader.GetString(5), null, System.Globalization.DateTimeStyles.RoundtripKind),
+                FinishedUtc = reader.IsDBNull(6)
+                    ? null
+                    : DateTime.Parse(reader.GetString(6), null, System.Globalization.DateTimeStyles.RoundtripKind),
+                DurationMs = reader.IsDBNull(7) ? null : reader.GetInt64(7),
+                ExitCode = reader.IsDBNull(8) ? null : reader.GetInt32(8),
+                Error = reader.IsDBNull(9) ? null : reader.GetString(9),
+            });
+        }
+
+        return list;
+    }
+
+    public void SetScheduleState(Guid taskId, DateTime? lastFireUtc, DateTime? nextFireUtc, int definitionVersion)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText =
+            """
+            INSERT INTO schedule_state (task_id, last_fire_utc, next_fire_utc, definition_version)
+            VALUES ($id, $last, $next, $ver)
+            ON CONFLICT(task_id) DO UPDATE SET
+                last_fire_utc = excluded.last_fire_utc,
+                next_fire_utc = excluded.next_fire_utc,
+                definition_version = excluded.definition_version;
+            """;
+        cmd.Parameters.AddWithValue("$id", taskId.ToString());
+        cmd.Parameters.AddWithValue("$last", lastFireUtc?.ToUniversalTime().ToString("O") ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$next", nextFireUtc?.ToUniversalTime().ToString("O") ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$ver", definitionVersion);
+        cmd.ExecuteNonQuery();
+    }
+
+    public DateTime? GetNextFireUtc(Guid taskId)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT next_fire_utc FROM schedule_state WHERE task_id = $id;";
+        cmd.Parameters.AddWithValue("$id", taskId.ToString());
+        var value = cmd.ExecuteScalar();
+        if (value is null or DBNull)
+            return null;
+        return DateTime.Parse((string)value, null, System.Globalization.DateTimeStyles.RoundtripKind);
+    }
+
+    public void PurgeOld(DateTime? nowUtc = null)
+    {
+        var cutoff = (nowUtc ?? DateTime.UtcNow).Add(-TimeSpan.FromDays(30)).ToString("O");
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM runs WHERE started_utc < $c;";
+        cmd.Parameters.AddWithValue("$c", cutoff);
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "DELETE FROM dedup WHERE reserved_utc < $c;";
+        cmd.ExecuteNonQuery();
+    }
+
+    private static string? Truncate(string? s, int max) =>
+        string.IsNullOrEmpty(s) ? s : s.Length <= max ? s : s[..max];
+
+    public void Dispose() => _conn.Dispose();
+}

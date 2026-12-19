@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: build / test / package
+    runs-on: windows-2025
+
+    steps:
+      # ---------------------------------------------------------------- setup
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.100'
+
+      - name: Restore
+        run: dotnet restore ScriptDeck.sln
+
+      # Every dotnet invocation below is wrapped so compiler/test errors surface
+      # as ::error annotations (the authoring agent cannot download raw logs).
+      - name: Build (Release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $captured = [System.Collections.Generic.List[string]]::new()
+          & dotnet build ScriptDeck.sln -c Release --no-restore 2>&1 | ForEach-Object {
+            $line = "$_"
+            Write-Host $line
+            $captured.Add($line)
+            if ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
+          }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Write-Host "::error::dotnet build failed with exit code $code"
+            $tail = $captured | Select-Object -Last 250
+            "### dotnet build output (tail)`n``````text" | Add-Content $env:GITHUB_STEP_SUMMARY
+            $tail | Add-Content $env:GITHUB_STEP_SUMMARY
+            "``````" | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
+          exit $code
+
+      # ---------------------------------------------------------------- tests
+      # The integration tests run real PowerShell scripts; the runner's default
+      # policy may be Restricted. Set a per-user RemoteSigned policy from a
+      # workflow step (the runner executes its own step scripts with Bypass).
+      - name: Allow script execution for integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $list = (Get-ExecutionPolicy -List | Out-String) -replace "`r?`n", '%0A'
+          Write-Host "::notice::execution policy scopes:%0A$list"
+          try {
+            Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force -ErrorAction Stop
+            Write-Host "::notice::Set-ExecutionPolicy CurrentUser=RemoteSigned OK; effective now: $(Get-ExecutionPolicy)"
+          } catch {
+            $msg = ("$_") -replace "`r?`n", '%0A'
+            Write-Host "::error::Set-ExecutionPolicy from workflow step failed: $msg"
+            exit 1
+          }
+
+      - name: Unit tests
+        shell: pwsh
+        run: |
+          $captured = [System.Collections.Generic.List[string]]::new()
+          $pending = $null
+          & dotnet test tests/Unit/Unit.csproj -c Release --no-build `
+            --logger "trx;LogFileName=unit.trx" --results-directory TestResults 2>&1 |
+            ForEach-Object {
+              $line = "$_"
+              Write-Host $line
+              $captured.Add($line)
+              if ($pending -ne $null -and $line.Trim() -ne '' -and $line -notmatch '^\s*Failed\s+\S+\s+\[') {
+                $pending += '%0A' + $line.Trim()
+                if ($pending.Split('%0A').Count -ge 10) { Write-Host "::error::$pending"; $pending = $null }
+                return
+              }
+              if ($line -match '^\s*Failed\s+\S+\s+\[') {
+                if ($pending -ne $null) { Write-Host "::error::$pending" }
+                $pending = $line.Trim()
+              }
+              elseif ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
+            }
+          if ($pending -ne $null) { Write-Host "::error::$pending" }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $tail = $captured | Select-Object -Last 250
+            "### unit tests output (tail)`n``````text" | Add-Content $env:GITHUB_STEP_SUMMARY
+            $tail | Add-Content $env:GITHUB_STEP_SUMMARY
+            "``````" | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
+          exit $code
+
+      - name: Windows integration tests
+        shell: pwsh
+        run: |
+          $captured = [System.Collections.Generic.List[string]]::new()
+          $pending = $null
+          & dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build `
+            --logger "trx;LogFileName=integration.trx" --results-directory TestResults 2>&1 |
+            ForEach-Object {
+              $line = "$_"
+              Write-Host $line
+              $captured.Add($line)
+              if ($pending -ne $null -and $line.Trim() -ne '' -and $line -notmatch '^\s*Failed\s+\S+\s+\[') {
+                $pending += '%0A' + $line.Trim()
+                if ($pending.Split('%0A').Count -ge 12) { Write-Host "::error::$pending"; $pending = $null }
+                return
+              }
+              if ($line -match '^\s*Failed\s+\S+\s+\[') {
+                if ($pending -ne $null) { Write-Host "::error::$pending" }
+                $pending = $line.Trim()
+              }
+              elseif ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
+            }
+          if ($pending -ne $null) { Write-Host "::error::$pending" }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $tail = $captured | Select-Object -Last 300
+            "### integration tests output (tail)`n``````text" | Add-Content $env:GITHUB_STEP_SUMMARY
+            $tail | Add-Content $env:GITHUB_STEP_SUMMARY
+            "``````" | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
+          exit $code
+
+      - name: Upload test results (TRX)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ github.sha }}
+          path: TestResults/*.trx
+          if-no-files-found: warn
+          retention-days: 30
+
+      # -------------------------------------------------------- publish+smoke
+      - name: Publish self-contained win-x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'staging/ScriptDeck'
+          foreach ($proj in 'src/Desktop/Desktop.csproj', 'src/Service/Service.csproj', 'src/Admin/Admin.csproj') {
+            & dotnet publish $proj -c Release -r win-x64 --self-contained true -o $out 2>&1 |
+              ForEach-Object {
+                $line = "$_"
+                Write-Host $line
+                if ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
+              }
+            if ($LASTEXITCODE -ne 0) { throw "publish failed: $proj ($LASTEXITCODE)" }
+          }
+
+      - name: Smoke — Service and Desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = & 'staging/ScriptDeck/ScriptDeck.Service.exe' --smoke 2>&1 | ForEach-Object { "$_" }
+          $out | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) {
+            ($out -join '%0A') | ForEach-Object { Write-Host "::error::service --smoke output: $_" }
+            Write-Host "::error::service --smoke failed: $LASTEXITCODE"
+            exit 1
+          }
+
+          $out = & 'staging/ScriptDeck/ScriptDeck.exe' --smoke 2>&1 | ForEach-Object { "$_" }
+          $out | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) {
+            ($out -join '%0A') | ForEach-Object { Write-Host "::error::desktop --smoke output: $_" }
+            Write-Host "::error::desktop --smoke failed: $LASTEXITCODE"
+            exit 1
+          }
+
+      # ------------------------------------------------------------- artifact
+      - name: Checksums + artifact name
+        id: pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path 'staging/ScriptDeck' -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+            Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash *$($f.Name)"
+          }
+          Set-Content -Path 'staging/ScriptDeck/SHA256SUMS.txt' -Value $lines -Encoding ascii
+          $short = $env:GITHUB_SHA.Substring(0, 7)
+          "name=ScriptDeck-win-x64-$short" >> $env:GITHUB_OUTPUT
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: staging/ScriptDeck/
+          if-no-files-found: error
+          retention-days: 30
