@@ -162,11 +162,21 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & 'staging/ScriptDeck/ScriptDeck.Service.exe' --smoke 2>&1 | ForEach-Object { Write-Host "$_" }
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::service --smoke failed: $LASTEXITCODE"; exit 1 }
+          $out = & 'staging/ScriptDeck/ScriptDeck.Service.exe' --smoke 2>&1 | ForEach-Object { "$_" }
+          $out | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) {
+            ($out -join '%0A') | ForEach-Object { Write-Host "::error::service --smoke output: $_" }
+            Write-Host "::error::service --smoke failed: $LASTEXITCODE"
+            exit 1
+          }
 
-          & 'staging/ScriptDeck/ScriptDeck.exe' --smoke 2>&1 | ForEach-Object { Write-Host "$_" }
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::desktop --smoke failed: $LASTEXITCODE"; exit 1 }
+          $out = & 'staging/ScriptDeck/ScriptDeck.exe' --smoke 2>&1 | ForEach-Object { "$_" }
+          $out | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) {
+            ($out -join '%0A') | ForEach-Object { Write-Host "::error::desktop --smoke output: $_" }
+            Write-Host "::error::desktop --smoke failed: $LASTEXITCODE"
+            exit 1
+          }
 
       # ------------------------------------------------------------- artifact
       - name: Checksums + artifact name

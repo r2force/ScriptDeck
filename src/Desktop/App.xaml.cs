@@ -67,6 +67,16 @@ public partial class App : Application
         {
             // logging must not throw
         }
+
+        try
+        {
+            // Visible to CI (the smoke step redirects stdout/stderr); invisible otherwise.
+            Console.Error.WriteLine($"ScriptDeck crash: {ex}");
+        }
+        catch
+        {
+            // console may be detached
+        }
     }
 
     /// <summary>Called by the main window after full initialization: in --smoke mode the app
