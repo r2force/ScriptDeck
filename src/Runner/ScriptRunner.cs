@@ -76,25 +76,27 @@ public static partial class ScriptRunner
 
         // One instance per task (plan §4). Local\ = per logon session; scheduled runs are also
         // reserved in SQLite by the service before starting.
-        Mutex? mutex = null;
+        //
+        // A named *semaphore* (not a mutex): kernel semaphores have no thread ownership, so
+        // the guard holds no matter which thread the run starts on. Windows mutexes are
+        // recursive per-thread, which silently defeated the check when a second run started
+        // on the same thread as the first. A crashed owner destroys the object when its
+        // handle closes, so the next opener recreates it with a free slot.
+        Semaphore? gate = null;
         var acquired = false;
         try
         {
-            mutex = new Mutex(false, $"Local\\ScriptDeck.Run.{button.Id}");
-            acquired = mutex.WaitOne(TimeSpan.Zero);
-        }
-        catch (AbandonedMutexException)
-        {
-            acquired = true; // previous owner died mid-run — take over
+            gate = new Semaphore(1, 1, $"Local\\ScriptDeck.Run.{button.Id}");
+            acquired = gate.WaitOne(TimeSpan.Zero);
         }
         catch (UnauthorizedAccessException)
         {
-            acquired = true; // foreign session mutex: cannot query, do not block the user
+            acquired = true; // foreign ACL: cannot query, do not block the user
         }
 
         if (!acquired)
         {
-            mutex?.Dispose();
+            gate?.Dispose();
             return Finish(RunStatus.Rejected, null, "Эта задача уже выполняется.", string.Empty, false);
         }
 
@@ -106,13 +108,13 @@ public static partial class ScriptRunner
         {
             try
             {
-                mutex.ReleaseMutex();
+                gate.Release();
             }
-            catch (ApplicationException)
+            catch (SemaphoreFullException)
             {
-                // not owned (AbandonedMutexException path) — nothing to release
+                // already free (defensive: double-release must not mask the run result)
             }
-            mutex.Dispose();
+            gate.Dispose();
         }
     }
 
