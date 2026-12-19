@@ -18,11 +18,22 @@
 - **Локальной сборки нет**: нет dotnet SDK, nuget.org недоступен (allowed hosts:
   github.com, api.github.com, codeload.github.com, registry.npmjs.org, pypi.org,
   files.pythonhosted.org). Единственный способ проверить компиляцию — push → Actions.
-- Цикл: комит → `git push` → `gh pr checks N --watch` → читать лог шага,
-  который упал → чинить → повтор. Строки ошибок компиляции: `error CSxxxx`.
-- Тесты: TRX в артефакте `test-results-<sha>`; полный лог шага — в вебе Actions.
-- Таймауты: интеграционные тесты спят по 5–30 с (таймаут/отмена/мьютекс) —
-  шаг «Windows integration tests» может идти несколько минут, это нормально.
+- **Сырые логи Actions НЕЧИТАЕМЫ из песочницы**: `gh run view --log` и артефакты
+  редиректятся на blob.core.windows.net (заблокирован). Единственные окна в ошибки:
+  1) **annotations** check-run через `gh api .../annotations` — но GitHub обрезает их
+     (наблюдалось ~10 failure на шаг);
+  2) **`::error::`-аннотации**, которые воркфлоу печатает сам из вывода `dotnet`
+     (регэксп ошибок CS/MSB/NETSDK/NU и строк Failed); подробности падений тестов
+     склеиваются через `%0A` в одно сообщение — основной рабочий способ;
+  3) **GITHUB_STEP_SUMMARY** дамп хвоста вывода — НЕ читается без логина на github.com,
+     поэтому не полагаться.
+- Цикл: комит → `git push` → `gh pr checks N --watch` → смотреть annotations →
+  чинить → повтор. `--watch` может висеть часами на зависшем шаге — ставить
+  watchdog'и в сами шаги/приложение (грабли №26).
+- Тесты: TRX в артефакте `test-results-<sha>`.
+- Таймауты: интеграционные тесты спят по 5–30 с (тайм-аут/отмена/мьютекс) —
+  шаг «Windows integration tests» идёт ~1 мин; весь зелёный прогон ~2 мин.
+- Артефакт зелёного прогона: `ScriptDeck-win-x64-<shortsha>` (~67 MB).
 
 ## Пинверсий и SHA (проверено через api.github.com, 2026-12)
 
@@ -66,13 +77,58 @@
     придерживаться PascalCase как в enum.
 13. **`MessageBox` в WPF-коде без Owner** висит поверх; `DialogService` всегда
     ставит `Owner`.
-14. **PowerShell ExecutionPolicy на CI** — свежий раннер: эффективная политика
-    `Restricted/Undefined`; тест `Restricted_Policy_...` сам ставит/возвращает
-    `RemoteSigned` для CurrentUser (`PowerShellPolicy.cs`). Если раннер когда-нибудь
-    получит MachinePolicy — упавшие тесты «Success» = смотреть сюда.
+14. **PowerShell ExecutionPolicy на CI** — свежий раннер windows-2025: эффективная
+    политика `LocalMachine=RemoteSigned` (серверный дефолт), CurrentUser=Undefined.
+    Тест `Restricted_Policy_...` ставит/возвращает `RemoteSigned` для CurrentUser;
+    воркфлоу дополнительно имеет шаг «Allow script execution for integration tests».
 15. **Кодировка**: OemCodec (CP_OEMCP + `WC_NO_BEST_FIT_CHARS`) в Core, unsafe P/Invoke —
     без пакета CodePages; валидатор cmd отклоняет символы, не представимые в OEM
     (эмодзи и т.п.).
+16. **XML-комментарий в .csproj/.props/.xaml не может содержать `--`** (MSB4024) —
+    «`--locked-mode`» в комментарии Directory.Build.props рухнул всю сборку;
+    писать «locked-mode restore» без двойного дефиса.
+17. **Указатели в сигнатурах P/Invoke требуют `unsafe` на самом методе**
+    (CS0214): `private static extern unsafe int Foo(byte* p)` — `AllowUnsafeBlocks`
+    в csproj не спасает сигнатуру.
+18. **Коллекционный инициализатор `= { … }` работает только для массивов** (CS0622) —
+    для `IReadOnlyList<T>`-поля писать `new List<T> { … }`.
+19. **Именованный Mutex — ПОТОКОВЫЙ**: владение привязано к потоку, повторный
+    `WaitOne` ТОГО ЖЕ потока проходит (рекурсия) → проверка «второй запуск = Rejected»
+    молча не работала. Заменено на **именованный Semaphore(1,1)** (`Local\ScriptDeck.Run.{id}`):
+    у семафора нет владельца-потока, `Release()` можно с любого потока; крах владельца
+    уничтожает объект (handle close) → следующий `new Semaphore(1,1,…)` пересоздаёт со
+    свободным слотом.
+20. **Синхронизация поверх async на UI-потоке = вечная зависание**: `StatusPipeClient.Query`
+    (`.GetAwaiter().GetResult()`) с `await` БЕЗ `ConfigureAwait(false)` — continuation
+    ждёт Dispatcher, который заблокирован `GetResult()` → дедлок → окно не рендерится,
+    `--smoke` висит. **Все await в библиотечном коде — с `.ConfigureAwait(false)`**;
+    для GUI-коллекций продолжение возвращать на UI-поток явно (или дергать с UI).
+21. **`StaticResource` внутри ControlTemplate/Style в merged-словаре ищет ключ
+    ТОЛЬКО в своём словаре** (и его merged-детях), не в App.Resources →
+    `XamlParseException: Cannot find resource named 'IconGeometryConverter'` на первом
+    Measure. Converter, используемый шаблоном из `Styles.xaml`, регистрируется
+    **внутри Styles.xaml** (дубликат в App.xaml не мешает).
+22. **`CanPauseAndShutdown` не существует** у ServiceBase — есть
+    `CanPauseAndContinue` и `CanShutdown` отдельно.
+23. **В интерполяции тернарник с двоеточием требует скобок** (CS8361):
+    `$"{(cond ? "a" : b)}"`.
+24. **Имена типа и const не должны совпадать** (CS0102): const
+    `JobObjectExtendedLimitInformation` vs nested struct того же имени →
+    конст вынесен как `InfoClassExtendedLimit`.
+25. **`Directory`/`File`/`Path` без `using System.IO`** — в WPF-проектах
+    implicit usings почему-то НЕ включают System.IO (в Core — включают);
+    все файлы Desktop/Admin с IO-типами имеют явный `using System.IO;`.
+26. **Нет StartupUri → окно создаётся в `App.OnStartup` вручную**; для `--smoke`
+    обязателен **watchdog** (60s → `Environment.Exit(1)`), иначе зависшее окно
+    вечно держит CI-джоб.
+
+27. **PowerShell 7 «отравляет» PSModulePath для powershell.exe 5.1**: CI-шаги и
+    многие терминалы — это pwsh 7; унаследованный `PSModulePath` указывает на модули
+    PS7, и 5.1 не может загрузить `Microsoft.PowerShell.Security`
+    (`CouldNotAutoloadMatchingModule` → `Get/Set-ExecutionPolicy` падают, а на CI
+    это роняло всю интеграцию). Лечится удалением `PSModulePath` из окружения
+    дочернего процесса (`psi.Environment.Remove("PSModulePath")`) — 5.1 пересоберёт
+    путь из реестра. Уже сделано в `ScriptRunner` и `PowerShellPolicy`.
 
 ## Наблюдения по архитектуре (факты, которые легко забыть)
 
@@ -89,8 +145,19 @@
   `Admin/MainWindow.xaml.cs`).
 - Иконки: 50 штук, генератор `tools/gen-icons.py`, вход — распакованный
   `lucide-static` (npm tarball скачивается вручную, в CI не участвует).
-- `--smoke` Desktop: стартует окно, через 3 с `Shutdown(0)`; исключение → `Shutdown(1)`.
+- `--smoke` Desktop: стартует окно, через 3 с `Shutdown(0)`; исключение →
+  `Shutdown(1)` + `Console.Error` (видно в annotations); watchdog 60 s → exit 1.
   `--smoke` Service: читает определения, считает scheduled, exit 0/1.
+- **Runner вычищает `PSModulePath` из окружения дочерних powershell.exe/cmd.exe**
+  (см. грабли про PS7→PS5.1; иначе на CI ломается Microsoft.PowerShell.Security).
+- Гарантия одного запуска задачи = именованный Semaphore (грабли №19) + дедуп в
+  SQLite со стороны службы (`TryReserve`).
+
+## CI зелёный — статус
+
+- [x] Первая полная зелёная сборка: run `50536977041`, артефакт
+      `ScriptDeck-win-x64-cbad92b` (66.6 MB), все юнит- и интеграционные тесты прошли,
+      smoke Service+Desktop зелёные.
 
 ## TODO / известные дыры
 
