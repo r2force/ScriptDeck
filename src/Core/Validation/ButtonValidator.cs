@@ -54,7 +54,7 @@ public static class ButtonValidator
     }
 
     /// <summary>Trigger list for the UI (logoff/shutdown deliberately absent — waived requirement).</summary>
-    public static readonly IReadOnlyList<(TriggerKind Value, string Title)> TriggerChoices =
+    public static readonly IReadOnlyList<(TriggerKind Value, string Title)> TriggerChoices = new List<(TriggerKind, string)>
     {
         (TriggerKind.Manual, "Только вручную"),
         (TriggerKind.Cron, "По расписанию (cron)"),
