@@ -25,7 +25,10 @@ public sealed class JobObject : IDisposable
 
         var info = new JobObjectExtendedLimitInformation
         {
-            LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            BasicLimitInformation = new JobObjectBasicLimitInformation
+            {
+                LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            },
         };
 
         if (!SetInformationJobObject(handle, InfoClassExtendedLimit, ref info,
