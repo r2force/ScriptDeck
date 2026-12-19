@@ -73,11 +73,11 @@ public static class OemCodec
     private static extern uint GetOEMCP();
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern int MultiByteToWideChar(
+    private static extern unsafe int MultiByteToWideChar(
         uint codePage, uint flags, byte* source, int sourceLength, char* destination, int destinationLength);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern int WideCharToMultiByte(
+    private static extern unsafe int WideCharToMultiByte(
         uint codePage, uint flags, char* source, int sourceLength,
         byte* destination, int destinationLength, IntPtr defaultChar, out bool usedDefaultChar);
 }
