@@ -2,6 +2,10 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:controls="clr-namespace:ScriptDeck.Desktop.Controls">
 
+    <!-- Registered here (not only in App.xaml) because templates inside this dictionary
+         resolve StaticResource against this dictionary's own scope. -->
+    <controls:IconGeometryConverter x:Key="IconGeometryConverter" />
+
     <!-- ============ palette (from the plan/ mockup) ============ -->
     <SolidColorBrush x:Key="BgBrush" Color="#101115" />
     <SolidColorBrush x:Key="SideBrush" Color="#16171c" />
