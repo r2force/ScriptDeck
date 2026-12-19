@@ -55,16 +55,25 @@ jobs:
         shell: pwsh
         run: |
           $captured = [System.Collections.Generic.List[string]]::new()
+          $pending = $null
           & dotnet test tests/Unit/Unit.csproj -c Release --no-build `
             --logger "trx;LogFileName=unit.trx" --results-directory TestResults 2>&1 |
             ForEach-Object {
               $line = "$_"
               Write-Host $line
               $captured.Add($line)
-              if ($line -match 'error (CS|MSB|NETSDK|NU)\d+' -or $line -match '^\s*Failed[!\s]') {
-                Write-Host "::error::$line"
+              if ($pending -ne $null -and $line.Trim() -ne '' -and $line -notmatch '^\s*Failed\s+\S+\s+\[') {
+                $pending += '%0A' + $line.Trim()
+                if ($pending.Split('%0A').Count -ge 10) { Write-Host "::error::$pending"; $pending = $null }
+                return
               }
+              if ($line -match '^\s*Failed\s+\S+\s+\[') {
+                if ($pending -ne $null) { Write-Host "::error::$pending" }
+                $pending = $line.Trim()
+              }
+              elseif ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
             }
+          if ($pending -ne $null) { Write-Host "::error::$pending" }
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $tail = $captured | Select-Object -Last 250
@@ -78,16 +87,25 @@ jobs:
         shell: pwsh
         run: |
           $captured = [System.Collections.Generic.List[string]]::new()
+          $pending = $null
           & dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build `
             --logger "trx;LogFileName=integration.trx" --results-directory TestResults 2>&1 |
             ForEach-Object {
               $line = "$_"
               Write-Host $line
               $captured.Add($line)
-              if ($line -match 'error (CS|MSB|NETSDK|NU)\d+' -or $line -match '^\s*Failed[!\s]') {
-                Write-Host "::error::$line"
+              if ($pending -ne $null -and $line.Trim() -ne '' -and $line -notmatch '^\s*Failed\s+\S+\s+\[') {
+                $pending += '%0A' + $line.Trim()
+                if ($pending.Split('%0A').Count -ge 12) { Write-Host "::error::$pending"; $pending = $null }
+                return
               }
+              if ($line -match '^\s*Failed\s+\S+\s+\[') {
+                if ($pending -ne $null) { Write-Host "::error::$pending" }
+                $pending = $line.Trim()
+              }
+              elseif ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
             }
+          if ($pending -ne $null) { Write-Host "::error::$pending" }
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $tail = $captured | Select-Object -Last 300
