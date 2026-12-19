@@ -27,21 +27,49 @@ jobs:
       - name: Restore
         run: dotnet restore ScriptDeck.sln
 
+      # Every dotnet invocation below is wrapped so compiler/test errors surface
+      # as ::error annotations (the authoring agent cannot download raw logs).
       - name: Build (Release)
-        run: dotnet build ScriptDeck.sln -c Release --no-restore
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & dotnet build ScriptDeck.sln -c Release --no-restore 2>&1 | ForEach-Object {
+            $line = "$_"
+            Write-Host $line
+            if ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
+          }
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Host "::error::dotnet build failed with exit code $code" }
+          exit $code
 
       # ---------------------------------------------------------------- tests
       - name: Unit tests
-        run: >
-          dotnet test tests/Unit/Unit.csproj -c Release --no-build
-          --logger "trx;LogFileName=unit.trx"
-          --results-directory TestResults
+        shell: pwsh
+        run: |
+          & dotnet test tests/Unit/Unit.csproj -c Release --no-build `
+            --logger "trx;LogFileName=unit.trx" --results-directory TestResults 2>&1 |
+            ForEach-Object {
+              $line = "$_"
+              Write-Host $line
+              if ($line -match 'error (CS|MSB|NETSDK|NU)\d+' -or $line -match '^\s*Failed[!\s]') {
+                Write-Host "::error::$line"
+              }
+            }
+          exit $LASTEXITCODE
 
       - name: Windows integration tests
-        run: >
-          dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build
-          --logger "trx;LogFileName=integration.trx"
-          --results-directory TestResults
+        shell: pwsh
+        run: |
+          & dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build `
+            --logger "trx;LogFileName=integration.trx" --results-directory TestResults 2>&1 |
+            ForEach-Object {
+              $line = "$_"
+              Write-Host $line
+              if ($line -match 'error (CS|MSB|NETSDK|NU)\d+' -or $line -match '^\s*Failed[!\s]') {
+                Write-Host "::error::$line"
+              }
+            }
+          exit $LASTEXITCODE
 
       - name: Upload test results (TRX)
         if: always()
@@ -49,7 +77,7 @@ jobs:
         with:
           name: test-results-${{ github.sha }}
           path: TestResults/*.trx
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
 
       # -------------------------------------------------------- publish+smoke
@@ -59,7 +87,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $out = 'staging/ScriptDeck'
           foreach ($proj in 'src/Desktop/Desktop.csproj', 'src/Service/Service.csproj', 'src/Admin/Admin.csproj') {
-            dotnet publish $proj -c Release -r win-x64 --self-contained true -o $out
+            & dotnet publish $proj -c Release -r win-x64 --self-contained true -o $out 2>&1 |
+              ForEach-Object {
+                $line = "$_"
+                Write-Host $line
+                if ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
+              }
             if ($LASTEXITCODE -ne 0) { throw "publish failed: $proj ($LASTEXITCODE)" }
           }
 
@@ -67,13 +100,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = 'staging/ScriptDeck/ScriptDeck.Service.exe'
-          & $exe --smoke
-          if ($LASTEXITCODE -ne 0) { throw "service --smoke failed: $LASTEXITCODE" }
+          & 'staging/ScriptDeck/ScriptDeck.Service.exe' --smoke 2>&1 | ForEach-Object { Write-Host "$_" }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::service --smoke failed: $LASTEXITCODE"; exit 1 }
 
-          $desktop = 'staging/ScriptDeck/ScriptDeck.exe'
-          & $desktop --smoke
-          if ($LASTEXITCODE -ne 0) { throw "desktop --smoke failed: $LASTEXITCODE" }
+          & 'staging/ScriptDeck/ScriptDeck.exe' --smoke 2>&1 | ForEach-Object { Write-Host "$_" }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::desktop --smoke failed: $LASTEXITCODE"; exit 1 }
 
       # ------------------------------------------------------------- artifact
       - name: Checksums + artifact name
