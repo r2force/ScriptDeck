@@ -51,6 +51,24 @@ jobs:
           exit $code
 
       # ---------------------------------------------------------------- tests
+      # The integration tests run real PowerShell scripts; the runner's default
+      # policy may be Restricted. Set a per-user RemoteSigned policy from a
+      # workflow step (the runner executes its own step scripts with Bypass).
+      - name: Allow script execution for integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $list = (Get-ExecutionPolicy -List | Out-String) -replace "`r?`n", '%0A'
+          Write-Host "::notice::execution policy scopes:%0A$list"
+          try {
+            Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force -ErrorAction Stop
+            Write-Host "::notice::Set-ExecutionPolicy CurrentUser=RemoteSigned OK; effective now: $(Get-ExecutionPolicy)"
+          } catch {
+            $msg = ("$_") -replace "`r?`n", '%0A'
+            Write-Host "::error::Set-ExecutionPolicy from workflow step failed: $msg"
+            exit 1
+          }
+
       - name: Unit tests
         shell: pwsh
         run: |

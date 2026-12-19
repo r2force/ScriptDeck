@@ -29,9 +29,14 @@ internal static class PowerShellPolicy
 
     public static void SetCurrentUser(string policy)
     {
-        var (_, code) = Run($"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy {policy} -Force");
+        var (output, code) = Run($"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy {policy} -Force");
         if (code != 0)
-            throw new InvalidOperationException($"Set-ExecutionPolicy {policy} failed with exit code {code}");
+        {
+            var scopes = Run("Get-ExecutionPolicy -List | Out-String").Output;
+            throw new InvalidOperationException(
+                $"Set-ExecutionPolicy {policy} failed with exit code {code}.\n" +
+                $"output: {output}\nscopes:\n{scopes}");
+        }
     }
 
     private static (string Output, int ExitCode) Run(string command)
