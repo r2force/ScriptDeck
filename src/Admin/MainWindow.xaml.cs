@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using ScriptDeck.Core;
 using ScriptDeck.Core.Model;
