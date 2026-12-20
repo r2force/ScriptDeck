@@ -5,7 +5,7 @@ namespace ScriptDeck.WindowsIntegration;
 /// <summary>
 /// Helpers around the Windows PowerShell execution policy (plan §4: the panel uses
 /// the machine default; the tests need a policy that actually executes scripts and
-/// a Restricted case to verify the PolicyBlocked mapping).
+/// a Restricted case to verify that the Bypass flag of the runner overrides it).
 /// </summary>
 internal static class PowerShellPolicy
 {

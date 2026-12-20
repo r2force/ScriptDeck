@@ -53,8 +53,18 @@
                         <Button Content="Удалить службу" Style="{StaticResource DangerButton}" Margin="0,0,10,10"
                                 Command="{Binding Service.UninstallCommand}" />
                     </WrapPanel>
-                    <TextBlock Style="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap"
-                               Text="{Binding Service.PackageLocationText}" />
+                    <TextBlock FontSize="13" TextWrapping="Wrap" Margin="0,14,0,0"
+                               Text="{Binding Service.PackageLocationText}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Service.PackageProblem}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource AmberBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                 </StackPanel>
             </Border>
 

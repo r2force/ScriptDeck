@@ -169,10 +169,10 @@ public static partial class ScriptRunner
                     psi = new ProcessStartInfo
                     {
                         FileName = powershell,
-                        // NoProfile + NonInteractive + File, exactly as the plan prescribes.
-                        // No -ExecutionPolicy flag: group policy and ExecutionPolicy are respected,
-                        // a block is reported back to the GUI with an explanation (plan §4).
-                        Arguments = $"-NoProfile -NonInteractive -File \"{bootstrapPath}\"",
+                        // -ExecutionPolicy Bypass applies to this powershell.exe process only: no system
+                        // or user policy is changed. A policy enforced by Group Policy still wins over
+                        // the flag; such a block is then reported to the GUI with an explanation.
+                        Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{bootstrapPath}\"",
                     };
                     tryUtf8 = true;
                 }

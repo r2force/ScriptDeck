@@ -257,7 +257,7 @@
                                TextTrimming="CharacterEllipsis"
                                MaxWidth="180"
                                MaxHeight="42"
-                               LineHeight="19"
+                               LineHeight="22"
                                TextWrapping="NoWrap"
                                Margin="0,12,0,0" />
                 </StackPanel>

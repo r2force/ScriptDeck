@@ -29,6 +29,7 @@ public sealed class ServiceViewModel : ObservableObject
     private string? _configuredAccount;
     private bool _refreshing;
     private bool _packageReady;
+    private bool _packageChecked;
     private string _packageLocationText = "Проверка распакованного комплекта…";
 
     public ServiceViewModel(Action<string> toast)
@@ -112,6 +113,9 @@ public sealed class ServiceViewModel : ObservableObject
         private set => SetProperty(ref _packageLocationText, value);
     }
 
+    /// <summary>True only after a verification attempt that failed (shown as a warning).</summary>
+    public bool PackageProblem => _packageChecked && !_packageReady;
+
     private async Task VerifyPackageAsync()
     {
         var result = await Task.Run(() =>
@@ -127,6 +131,8 @@ public sealed class ServiceViewModel : ObservableObject
             }
         });
         _packageReady = result.Ready;
+        _packageChecked = true;
+        OnPropertyChanged(nameof(PackageProblem));
         PackageLocationText = result.Message;
         RaiseAll();
     }
