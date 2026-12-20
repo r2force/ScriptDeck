@@ -24,6 +24,7 @@ Tauri's CLI must start at repository root so it discovers `src-tauri/tauri.conf.
 ```sh
 cd frontend
 npm ci
+npm test
 npm run build
 npm audit
 ```

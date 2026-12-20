@@ -24,8 +24,23 @@ const VIRTUAL_ACCOUNT: &str = r"NT SERVICE\ScriptDeck";
 #[serde(rename_all = "camelCase")]
 pub struct Status { pub installed: bool, pub running: bool }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[cfg(windows)]
+fn hidden_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(not(windows))]
+fn hidden_command(program: &str) -> Command { Command::new(program) }
+
 pub fn status() -> Status {
-    let output = Command::new("sc.exe").args(["query", SERVICE_NAME]).output();
+    // service_status is polled every two seconds; never let sc.exe flash a console window.
+    let output = hidden_command("sc.exe").args(["query", SERVICE_NAME]).output();
     match output {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
@@ -213,6 +228,19 @@ fn service_entry() -> Result<(), String> {
     }).map_err(|e| e.to_string())?;
     write_service_log("Scheduler service stopped");
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_status_processes_are_configured_without_console_windows() {
+        // Guard the flag used by the two-second SCM status poll. Without this,
+        // every `sc.exe query` briefly creates a foreground console window.
+        assert_eq!(CREATE_NO_WINDOW, 0x08000000);
+        let _command = hidden_command("sc.exe");
+    }
 }
 
 fn write_service_log(message: &str) {

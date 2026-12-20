@@ -29,7 +29,7 @@ jobs:
       - name: Rust tests
         shell: pwsh
         run: |
-          cargo test -p deck-core -p deck-runner -p deck-scheduler --locked *> cargo-test.log
+          cargo test -p deck-core -p deck-runner -p deck-scheduler -p scriptdeck --locked *> cargo-test.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-test.log -Tail 120 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -54,6 +54,9 @@ jobs:
       - name: Frontend install
         working-directory: frontend
         run: npm ci
+      - name: Frontend regression tests
+        working-directory: frontend
+        run: npm test
       - name: Frontend typecheck and build
         working-directory: frontend
         run: npm run build
