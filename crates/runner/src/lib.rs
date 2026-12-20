@@ -158,6 +158,7 @@ fn write_script(path: &Path, button: &ScriptButton) -> Result<(), String> {
 
 #[cfg(windows)]
 fn terminate_tree(child: &mut std::process::Child, pid: u32) {
+    use std::os::windows::process::CommandExt;
     let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let taskkill = system.join(r"System32\taskkill.exe");
     let killed = Command::new(taskkill).args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x08000000).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
