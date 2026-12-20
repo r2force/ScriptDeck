@@ -34,14 +34,17 @@ jobs:
           # One-shot bootstrap aid: artifact downloads are not reachable
           # from every environment, so a generated-but-untracked lock
           # travels back through check annotations until it is committed.
+          # Annotation messages are capped at 4096 chars, hence 4000-char
+          # base64 chunks addressed by index.
+          $ErrorActionPreference = 'Continue'
           try {
             $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
-            $chunk = 60000
+            $chunk = 4000
             $total = [int][Math]::Ceiling($b64.Length / $chunk)
             for ($i = 1; $i -le $total; $i++) {
               $start = ($i - 1) * $chunk
               $len = [Math]::Min($chunk, $b64.Length - $start)
-              Write-Host "::notice title=Cargo.lock chunk $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+              Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
             }
             Write-Host "Published $total chunk(s), $($b64.Length) base64 chars."
           } catch {
@@ -51,21 +54,32 @@ jobs:
       - name: Format Rust sources
         shell: pwsh
         run: |
-          cargo fmt --all
+          $ErrorActionPreference = 'Continue'
+          cargo fmt --all *> fmt-run.log
+          $fmtExit = $LASTEXITCODE
           git diff -- '*.rs' --output=fmt.patch
-          if ((Get-Item fmt.patch).Length -gt 0) {
+          $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
+          if ($patch -and $patch.Length -gt 0) {
             $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
-            $chunk = 60000
-            $total = [Math]::Ceiling($b64.Length / $chunk)
-            for ($i = 0; $i -lt $total; $i++) {
-              $start = $i * $chunk
+            $chunk = 4000
+            $total = [int][Math]::Ceiling($b64.Length / $chunk)
+            for ($i = 1; $i -le $total; $i++) {
+              $start = ($i - 1) * $chunk
               $len = [Math]::Min($chunk, $b64.Length - $start)
-              Write-Host "::notice title=fmt patch chunk $($i + 1)/$total::FMTPATCH:$($i + 1):$total:$($b64.Substring($start, $len))"
+              Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
             }
-            Write-Host "::error title=Rust sources are not rustfmt-clean::the exact rustfmt patch is published as FMTPATCH annotations; apply it locally and push"
+          }
+          if ($fmtExit -ne 0) {
+            $tail = (Get-Content fmt-run.log -Tail 40) -join ' | '
+            Write-Host "::error title=cargo fmt failed::$tail"
             exit 1
           }
-          Write-Host 'Rust sources are rustfmt-clean.'
+          if (-not ($patch -and $patch.Length -gt 0)) {
+            Write-Host 'Rust sources are rustfmt-clean.'
+            exit 0
+          }
+          Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
+          exit 1
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests
         shell: pwsh
