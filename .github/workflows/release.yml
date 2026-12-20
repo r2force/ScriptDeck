@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet restore ScriptDeck.sln
+          dotnet restore ScriptDeck.sln --locked-mode
           if ($LASTEXITCODE -ne 0) { throw "restore failed: $LASTEXITCODE" }
           dotnet build ScriptDeck.sln -c Release --no-restore
           if ($LASTEXITCODE -ne 0) { throw "build failed: $LASTEXITCODE" }

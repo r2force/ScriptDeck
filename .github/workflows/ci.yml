@@ -25,26 +25,7 @@ jobs:
           dotnet-version: '10.0.100'
 
       - name: Restore
-        run: dotnet restore ScriptDeck.sln --use-lock-file
-
-      - name: Upload generated dependency lockfiles
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dependency-lockfiles
-          path: '**/packages.lock.json'
-          if-no-files-found: error
-
-      - name: Export generated lockfile metadata
-        shell: pwsh
-        run: |
-          Get-ChildItem -Recurse -Filter packages.lock.json | ForEach-Object {
-            $file = [IO.Path]::GetRelativePath($PWD.Path, $_.FullName).Replace('\', '/')
-            $base64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
-            for ($i = 0; $i -lt $base64.Length; $i += 6000) {
-              $chunk = $base64.Substring($i, [Math]::Min(6000, $base64.Length - $i))
-              Write-Host "::notice file=$file::LOCKFILE $i $chunk"
-            }
-          }
+        run: dotnet restore ScriptDeck.sln --locked-mode
 
       # Every dotnet invocation below is wrapped so compiler/test errors surface
       # as ::error annotations (the authoring agent cannot download raw logs).
