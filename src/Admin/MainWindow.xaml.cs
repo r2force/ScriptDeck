@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private PublishEnvelope? _envelope;
     private readonly bool _argMode;
     private bool _opCompleted;
+    private bool _busy;
 
     public MainWindow()
     {
@@ -25,8 +26,13 @@ public partial class MainWindow : Window
 
         // Exit-code protocol for the launching Desktop tool:
         //   0 = success, 1 = failure, 2 = cancelled by the user, 1 (implicit) = closed early.
-        Closing += (_, _) =>
+        Closing += (_, e) =>
         {
+            if (_busy)
+            {
+                e.Cancel = true;
+                return;
+            }
             if (_argMode && !_opCompleted && Environment.ExitCode == 0)
                 Environment.ExitCode = 1;
         };
@@ -59,6 +65,7 @@ public partial class MainWindow : Window
 
     private void FinishOk()
     {
+        _busy = false;
         _opCompleted = true;
         if (_argMode)
             Application.Current.Shutdown(0);
@@ -66,6 +73,7 @@ public partial class MainWindow : Window
 
     private void FinishFail()
     {
+        _busy = false;
         if (_argMode)
             Application.Current.Shutdown(1);
     }
@@ -80,6 +88,9 @@ public partial class MainWindow : Window
 
     private async Task RunOpAsync(string op)
     {
+        if (_busy)
+            return;
+        _busy = true;
         var packageRoot = Installer.FindPackageRoot();
         try
         {
@@ -125,6 +136,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _busy = false;
             RefreshStatus();
         }
     }
@@ -184,10 +196,12 @@ public partial class MainWindow : Window
 
     private async void PublishConfirmButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_envelope is null)
+        if (_busy || _envelope is null)
             return;
 
+        _busy = true;
         PublishConfirmButton.IsEnabled = false;
+        PublishCancelButton.IsEnabled = false;
         try
         {
             await Task.Run(() => Installer.Publish(_envelope, Log));
@@ -200,10 +214,12 @@ public partial class MainWindow : Window
             Log($"ОШИБКА: {ex.Message}");
             MessageBox.Show(this, ex.Message, "ScriptDeck", MessageBoxButton.OK, MessageBoxImage.Error);
             PublishConfirmButton.IsEnabled = true;
+            PublishCancelButton.IsEnabled = true;
             FinishFail();
         }
         finally
         {
+            _busy = false;
             RefreshStatus();
         }
     }
@@ -223,8 +239,11 @@ public partial class MainWindow : Window
 
     private async void StopButton_Click(object sender, RoutedEventArgs e) => await RunOpAsync("stop");
 
-    private void UninstallButton_Click(object sender, RoutedEventArgs e) =>
-        UninstallConfirmPanel.Visibility = Visibility.Visible;
+    private void UninstallButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_busy)
+            UninstallConfirmPanel.Visibility = Visibility.Visible;
+    }
 
     private void UninstallCancel_Click(object sender, RoutedEventArgs e)
     {
@@ -239,6 +258,9 @@ public partial class MainWindow : Window
 
     private async void UninstallConfirm_Click(object sender, RoutedEventArgs e)
     {
+        if (_busy)
+            return;
+        _busy = true;
         UninstallConfirmPanel.Visibility = Visibility.Collapsed;
         var deleteData = DeleteDataCheck.IsChecked == true;
         try
@@ -263,6 +285,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _busy = false;
             RefreshStatus();
         }
     }

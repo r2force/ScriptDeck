@@ -329,7 +329,7 @@ public static class Installer
             RunIcacls(
                 $"\"{file}\" /inheritance:r " +
                 "/grant:r \"*S-1-5-18:F\" \"*S-1-5-32-544:F\" " +
-                $"\"{sid}:R\" \"{ServiceNames.VirtualAccount}:R\"");
+                $"\"*{sid}:R\" \"{ServiceNames.VirtualAccount}:R\"");
         }
 
         log($"Опубликовано фоновых заданий: {doc.Buttons.Count}.");
@@ -461,7 +461,11 @@ public static class Installer
     {
         try
         {
-            DeleteServiceWithWait();
+            if (created)
+            {
+                StopAndWait();
+                DeleteServiceWithWait();
+            }
         }
         catch
         {

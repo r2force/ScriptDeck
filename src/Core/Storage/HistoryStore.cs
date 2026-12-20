@@ -43,6 +43,7 @@ public sealed class HistoryStore : IDisposable
                 exit_code   INTEGER,
                 error       TEXT
             );
+            UPDATE runs SET error = status WHERE error IS NOT NULL AND error <> status;
             CREATE INDEX IF NOT EXISTS ix_runs_started ON runs(started_utc);
             """;
         cmd.ExecuteNonQuery();
