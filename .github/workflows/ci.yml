@@ -21,19 +21,6 @@ jobs:
           node-version: 22.22.2
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Format Rust sources
-        shell: pwsh
-        run: |
-          cargo fmt --all -- --check *> cargo-fmt.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $diff = Get-Content cargo-fmt.log
-            $message = ($diff -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            Write-Host "::error title=Rust format differences::$message"
-            Get-Content cargo-fmt.log -Tail 60 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            exit $code
-          }
       - name: Generate dependency lockfile
         if: hashFiles('Cargo.lock') == ''
         run: cargo generate-lockfile
@@ -51,6 +38,19 @@ jobs:
             $start = $i * $chunk
             $len = [Math]::Min($chunk, $b64.Length - $start)
             Write-Host "::notice title=Cargo.lock chunk $($i + 1)/$total::LOCKCHUNK:$($i + 1):$total:$($b64.Substring($start, $len))"
+          }
+      - name: Format Rust sources
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check *> cargo-fmt.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $diff = Get-Content cargo-fmt.log
+            $message = ($diff -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Rust format differences::$message"
+            Get-Content cargo-fmt.log -Tail 60 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit $code
           }
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests
