@@ -141,7 +141,7 @@ fn main() {
         let uninstall = args.iter().any(|arg| arg == "--uninstall-service");
         if install || uninstall {
             let root = args.windows(2).find(|pair| pair[0] == "--root").map(|pair| std::path::PathBuf::from(&pair[1]));
-            let result = root.ok_or("Не указан каталог данных приложения").and_then(|root| windows_service::elevated_action(install, &root));
+            let result = root.ok_or_else(|| "Не указан каталог данных приложения".to_owned()).and_then(|root| windows_service::elevated_action(install, &root));
             windows_service::report_elevated_result(&result);
             if result.is_err() { std::process::exit(1); }
             return;

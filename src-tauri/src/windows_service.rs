@@ -37,20 +37,20 @@ pub fn status() -> Status {
 
 pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::{ShellExecuteW, SW_SHOWNORMAL};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
     let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let op = if install { "--install-service" } else { "--uninstall-service" };
     let params = format!("{op} --root \"{}\"", root.display());
     let params_w: Vec<u16> = params.encode_utf16().chain(Some(0)).collect();
-    let result = unsafe { ShellExecuteW(0, verb.as_ptr(), exe_w.as_ptr(), params_w.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
+    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), exe_w.as_ptr(), params_w.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
     if (result as isize) <= 32 { return Err("Запрос прав администратора отменён или не удалось запустить установщик службы".into()); }
     Ok(())
 }
 
-pub fn elevated_action(install: bool, root: &Path) -> Result<(), String> {
-    if install { install(root) } else { uninstall(root) }
+pub fn elevated_action(should_install: bool, root: &Path) -> Result<(), String> {
+    if should_install { install(root) } else { uninstall(root) }
 }
 
 pub fn report_elevated_result(result: &Result<(), String>) {
@@ -61,7 +61,7 @@ pub fn report_elevated_result(result: &Result<(), String>) {
     };
     let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    unsafe { MessageBoxW(0, message.as_ptr(), title.as_ptr(), MB_OK | icon); }
+    unsafe { MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(), MB_OK | icon); }
 }
 
 fn install(root: &Path) -> Result<(), String> {
