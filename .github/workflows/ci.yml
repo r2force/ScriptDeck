@@ -36,6 +36,9 @@ jobs:
             $details = Get-Content cargo-test.log -Tail 120
             $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
             if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            $focused = Select-String -Path cargo-test.log -Pattern '(?i)(FAILED|panicked|assertion|left:|right:|unexpected cron|due=|error:)' | Select-Object -Last 30
+            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
+            if ($focusedMessage) { Write-Host "::error title=Rust test assertion details::$focusedMessage" }
             Write-Host "::error title=Rust test diagnostics::$message"
             exit $code
           }
