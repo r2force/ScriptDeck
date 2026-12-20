@@ -1,0 +1,8 @@
+{
+  "name": "scriptdeck-workspace",
+  "private": true,
+  "scripts": {
+    "tauri:dev": "npm exec --prefix frontend -- tauri dev",
+    "tauri:build": "npm exec --prefix frontend -- tauri build --no-bundle"
+  }
+}
