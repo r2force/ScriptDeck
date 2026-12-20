@@ -24,9 +24,25 @@ jobs:
       - name: Generate dependency lockfile
         run: cargo generate-lockfile
       - name: Rust tests
-        run: cargo test --workspace --locked
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked *> cargo-test.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content cargo-test.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
+            exit $code
+          }
+          Get-Content cargo-test.log -Tail 25
       - name: Rust lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings *> cargo-clippy.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content cargo-clippy.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
+            exit $code
+          }
+          Get-Content cargo-clippy.log -Tail 25
       - name: Frontend install
         working-directory: frontend
         run: npm ci
