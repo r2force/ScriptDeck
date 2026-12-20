@@ -58,6 +58,8 @@ public sealed class ServiceStateStore : IDisposable
                 outcome      TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS boot_state (id INTEGER PRIMARY KEY CHECK(id = 1), utc TEXT NOT NULL);
+
             CREATE TABLE IF NOT EXISTS schedule_state (
                 task_id            TEXT PRIMARY KEY,
                 last_fire_utc      TEXT,
@@ -72,6 +74,45 @@ public sealed class ServiceStateStore : IDisposable
             cmd.CommandText = "ALTER TABLE runs ADD COLUMN publisher_sid TEXT;";
             cmd.ExecuteNonQuery();
         }
+    }
+
+    public IReadOnlyList<string> ReserveBoot(DateTime boot, DateTime? legacy, IReadOnlyList<string> keys)
+    {
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT utc FROM boot_state WHERE id = 1;";
+        var marker = cmd.ExecuteScalar();
+        var previous = marker is string stored
+            ? DateTime.Parse(stored, null, System.Globalization.DateTimeStyles.RoundtripKind) : legacy;
+        if (previous is { } value && Math.Abs((boot - value).TotalSeconds) < 10 && marker is not null)
+            return [];
+        cmd.CommandText = "INSERT INTO boot_state(id, utc) VALUES (1, $utc) ON CONFLICT(id) DO UPDATE SET utc = excluded.utc;";
+        cmd.Parameters.AddWithValue("$utc", boot.ToString("O"));
+        cmd.ExecuteNonQuery();
+        var reserved = new List<string>();
+        if (previous is { } last && Math.Abs((boot - last).TotalSeconds) >= 10)
+        {
+            cmd.CommandText = "INSERT OR IGNORE INTO dedup(key, reserved_utc) VALUES ($key, $utc);";
+            var keyParameter = cmd.Parameters.Add("$key", SqliteType.Text);
+            foreach (var key in keys)
+            {
+                keyParameter.Value = key;
+                if (cmd.ExecuteNonQuery() == 1)
+                    reserved.Add(key);
+            }
+        }
+        tx.Commit();
+        return reserved;
+    }
+
+    public void MarkInterruptedReservations()
+    {
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "UPDATE dedup SET outcome = 'interrupted' WHERE outcome IS NULL;";
+        cmd.ExecuteNonQuery();
     }
 
     /// <summary>Atomically reserves a run before it starts (plan §7). False = duplicate.</summary>

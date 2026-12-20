@@ -53,6 +53,7 @@ public sealed class SchedulerHost : IDisposable
             _state = new ServiceStateStore();
             ServiceHostAccess.StateStore = _state;
             _state.PurgeExpiredSafe();
+            _state.MarkInterruptedReservations();
             var interrupted = _state.MarkInterruptedRuns();
             if (interrupted > 0)
                 ServiceLogger.Info($"Отмечено прерванных запусков: {interrupted}");
@@ -194,9 +195,16 @@ public sealed class SchedulerHost : IDisposable
             return;
         }
 
+        QueueReserved(button, source, key);
+    }
+
+    private void QueueReserved(ScriptButton button, RunSource source, string key)
+    {
+        if (_state is null || _channel is null)
+            return;
         if (!_channel.Writer.TryWrite(new WorkItem(button, source, key, PublisherInfo.Load()?.Sid)))
         {
-            _state.MarkReservation(key, "queue-full");
+            _state.MarkReservation(key, _cts?.IsCancellationRequested == true ? "shutdown" : "queue-full");
             ServiceLogger.Error($"Очередь заполнена, запуск пропущен: {button.Label}");
         }
     }
@@ -297,39 +305,11 @@ public sealed class SchedulerHost : IDisposable
             ServiceLogger.Error("Маркер загрузки повреждён — считаю первой установкой", ex);
         }
 
-        if (marker is null)
-        {
-            SaveBootMarker(bootTime);
-            ServiceLogger.Info("Первый запуск службы: маркер загрузки записан, события загрузки не отправляются");
-            return;
-        }
-
-        if (Math.Abs((marker.BootTimeUtc - bootTime).TotalSeconds) < 10)
-            return; // same boot — a service restart is not a reboot
-
-        // Persist the new marker BEFORE running so a crash cannot double-fire (dedup also uses
-        // the boot time as the occurrence id).
-        SaveBootMarker(bootTime);
-        ServiceLogger.Info("Обнаружена перезагрузка Windows — выполняю задания «При загрузке»");
-
         var defs = _definitions.Load();
-        foreach (var b in defs.Buttons.Where(b => b.Trigger == TriggerKind.Startup))
-            Enqueue(b, RunSource.Startup, bootTime.ToString("O"));
-    }
-
-    private static void SaveBootMarker(DateTime bootTimeUtc)
-    {
-        try
-        {
-            Directory.CreateDirectory(DataPaths.ProgramStateDir);
-            File.WriteAllText(
-                DataPaths.BootMarkerFile,
-                System.Text.Json.JsonSerializer.Serialize(new BootMarker { BootTimeUtc = bootTimeUtc }));
-        }
-        catch (Exception ex)
-        {
-            ServiceLogger.Error("Не удалось записать маркер загрузки", ex);
-        }
+        var tasks = defs.Buttons.Where(b => b.Trigger == TriggerKind.Startup)
+            .DistinctBy(b => b.Id).ToDictionary(b => $"{b.Id}:{RunSource.Startup}:{bootTime:O}");
+        foreach (var key in _state!.ReserveBoot(bootTime, marker?.BootTimeUtc, tasks.Keys.ToArray()))
+            QueueReserved(tasks[key], RunSource.Startup, key);
     }
 
     private StatusResponse BuildStatusResponse()
@@ -378,6 +358,7 @@ public sealed class SchedulerHost : IDisposable
 
         try
         {
+            _state?.MarkInterruptedReservations();
             var interrupted = _state?.MarkInterruptedRuns() ?? 0;
             if (interrupted > 0)
                 ServiceLogger.Info($"Отмечено прерванных запусков при остановке: {interrupted}");

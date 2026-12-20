@@ -88,8 +88,7 @@ dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release
 | `C:\Program Files\ScriptDeck\` | `ScriptDeck.Service.exe`, `ScriptDeck.Admin.exe` |
 
 Хранилище панели пишется атомарно (временный файл + `File.Replace`) с резервной
-копией; повреждённый файл сохраняется как `deck.json.corrupt-<время>` и панель
-поднимается на примере, не затирая данные молча.
+копией `deck.json.bak`. При первом запуске сетка пустая; примеры можно загрузить в настройках. При повреждении JSON открывается пустая панель, а первое успешное сохранение переносит исходный файл в `deck.json.corrupt-*`. Для восстановления закройте приложение и скопируйте `deck.json.bak` в `deck.json`, предварительно сохранив текущий файл.
 
 ## Лицензия
 
