@@ -1,105 +1,42 @@
 # ScriptDeck
 
-Тёмная панель горячих клавиш для Windows: запускайте скрипты одной кнопкой,
-с задержкой, по cron-расписанию, при входе в систему или при загрузке Windows —
-от имени локального пользователя вручную или из изолированной службы.
+Portable Windows x64 script dashboard — Rust + Tauri 2 + React. The product plan and UI reference are in [`plan/rust/public/ScriptDeck-plan.md`](plan/rust/public/ScriptDeck-plan.md) and [`plan/rust/`](plan/rust/).
 
-> План проекта: [`plan/PLAN.md`](plan/PLAN.md) · Веб-макет интерфейса: [`plan/`](plan/)
+> **Migration in progress.** The current React screen is a visual/demo mock and does not execute scripts. Native IPC, process runner, schedules, SQLite history, fixed WebView2 packaging and Windows acceptance are not yet complete. Do not use this repository build to run production scripts.
 
-## Возможности
+## Intended portable layout
 
-- **Панель 1×1 … 8×8** — свои подписи, иконки Lucide, цвета, картинки (PNG/JPEG до 2 МБ),
-  перетаскивание кнопок, режим «Настроить».
-- **Редактор кнопки** — интерпретатор PowerShell 5.1 или `cmd`, каталог работы,
-  тайм-аут (по умолчанию 5 минут), подтверждение запуска, встроенный cron-редактор
-  с живым описанием и ближайшими запусками.
-- **Запуск вручную** — один клик по кнопке сразу запускает скрипт (без повторного
-  подтверждения; если включено «Подтверждать ручной запуск», спросит один раз).
-  Перехват дерева процессов через Job Object и защита от параллельного повтора.
-- **Меню кнопки** (правый клик) — «Настройки…» открывает редактор кнопки, «Логи…» показывает
-  историю запусков этой кнопки: выполненную команду, вывод, код завершения и статус.
-  Логи хранятся только в памяти до закрытия панели и на диск не пишутся.
-- **Журнал** — только метаданные (время, источник, длительность, код выхода),
-  хранение 30 дней, отдельный раздел фоновых запусков службы.
-- **Расписание** — cron (5 полей), запуск при входе и при загрузке Windows,
-  явная «Синхронизация» опубликованных заданий в службу.
-- **Служба** — работа в сессии 0 от виртуальной учётной записи `NT SERVICE\ScriptDeck`,
-  без ввода пароля и веб-интерфейсов; панель и служба общаются по именованному каналу
-  с проверкой SID.
-- **Публикация** — определения попадают в `ProgramData\ScriptDeck` только через
-  отдельный Elevated-инструмент `ScriptDeck.Admin.exe` с согласием администратора.
+Extract the eventual `ScriptDeck-win-x64.zip` to a user-writable folder and run `ScriptDeck.exe` as a standard user. Application-owned configuration, images, scripts, logs, SQLite and WebView2 profile must remain beside the executable. The current Tauri shell creates `config`, `data`, `images`, `scripts`, `log` and `tmp` beside the executable and fails on write denial. However, the demo UI still uses browser `localStorage` and the WebView2 profile has not yet been proven portable; the data-location requirements are not fully met.
 
-## Системные требования
+The intended package has no service, UAC elevation, installer, or autostart. Schedules run only while the app is running. Windows PowerShell 5.1 and cmd are system dependencies. WebView2 Fixed Version bundling and clean-machine support are pending; no offline launch claim is made yet.
 
-- Целевые ОС: Windows 11 x64 и Windows 10 22H2 x64. Поддержку Windows 10 1809+ не заявляем. Приёмка на чистых VM с фиксацией сборок ОС ещё не завершена.
-- Обычная поддержка Windows 10 22H2 завершилась 14 октября 2025 г.; для получения обновлений безопасности требуется действующее покрытие ESU. Self-contained пакет нужно пересобирать и перевыпускать при обновлениях безопасности встроенного .NET.
-- В v1 служба работает только под виртуальной учётной записью; запуск при выходе из сеанса отложен.
-- Для служебной части: права администратора при установке/публикации.
-- .NET 10 SDK — только для сборки из исходников; готовый артефайл самодостаточен.
+## Получение проверенной CI-сборки
 
-## Готовый артефайл (рекомендуется)
+После успешного GitHub Actions прогона откройте **Actions → CI → нужный запуск → Artifacts** и скачайте `ScriptDeck-win-x64-<commit SHA>`. Внутри лежат `ScriptDeck.exe`, README, лицензии и `SHA256SUMS.txt`. Это тестовый EXE без установщика и без вложенного WebView2 Fixed Runtime; для запуска требуется совместимая установленная среда WebView2. Это ещё не portable ZIP из плана.
 
-Сборка выполняется в GitHub Actions (`.github/workflows/ci.yml`, `windows-2025`):
+## Development
 
-1. Откройте вкладку **Actions → CI** выбранного коммита.
-2. Скачайте артефакт `ScriptDeck-win-x64-<короткий sha>` (ZIP, self-contained, win-x64).
-3. Распакуйте в любую папку и запустите `ScriptDeck/Desktop/ScriptDeck.exe`.
-   Рядом лежат `ScriptDeck.Service.exe`, `ScriptDeck.Admin.exe` и `SHA256SUMS.txt`
-   (проверка целостности: `Get-FileHash -Algorithm SHA256`).
+Requirements: stable Rust (rustfmt and clippy), Node.js as specified by the frontend lockfile, and on Windows the Tauri prerequisites plus WebView2 runtime.
 
-Панель работает всегда. Служба — опционано: в разделе «Служба» нажмите
-«Установить» (UAC) и затем «Синхронизируйте» расписание в разделе «Расписание».
-
-## Сборка из исходников
-
-```powershell
-git clone https://github.com/r2force/ScriptDeck.git
-cd ScriptDeck
-dotnet build ScriptDeck.sln -c Release
-dotnet test tests/Unit/Unit.csproj -c Release
-dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release
+```sh
+cargo generate-lockfile       # required while Cargo.lock is not committed
+cargo fmt --all
+cargo test -p deck-core --locked
+cd frontend
+npm ci
+npm run build
+cd ..
+cargo check -p scriptdeck --locked
+cargo clippy -p deck-core --all-targets --locked -- -D warnings
+npm run tauri:build           # Windows: builds the native EXE (no installer)
 ```
 
-Самодостаточный релиз:
+Windows-native build and package acceptance are not available in every environment. See [`AGENTS.md`](AGENTS.md), [`harness/README.md`](harness/README.md), and [`harness/observations.md`](harness/observations.md) for verified status and gaps.
 
-```powershell
-./build/Pack.ps1 -Smoke
-```
+## Security
 
-Тег `v*` запускает workflow `release.yml` и прикрепляет `ScriptDeck-win-x64.zip`
-к GitHub Release (environment `release` требует подтверждения).
+Scripts execute with the current user's permissions; they are not sandboxed. Never execute imported or unreviewed scripts automatically. The present UI is demo-only and does not invoke a command runner.
 
-## Структура репозитория
+## License
 
-| Путь | Назначение |
-| --- | --- |
-| `src/Core` | Модель, хранилище JSON, cron, валидация, протокол именованного канала |
-| `src/Runner` | Запуск скриптов: Job Object, таймауты, захват вывода, классификация |
-| `src/Service` | Windows-служба: Cronos-планировщик, SQLite, named pipe |
-| `src/Admin` | Elevated-утилита: установка/обновление/публикация (UAC) |
-| `src/Desktop` | WPF-панель (тёмная тема, русский интерфейс) |
-| `tests/Unit` | Юнит-тесты (xUnit) |
-| `tests/WindowsIntegration` | Реальные прогоны скриптов на Windows (xUnit) |
-| `plan/` | План проекта и веб-макет интерфейса (эталон вёрстки) |
-| `harness/` | Заметки, рецепты и наблюдения для агентов, продолжающих работу |
-
-## Данные
-
-| Расположение | Содержимое |
-| --- | --- |
-| `%LOCALAPPDATA%\ScriptDeck\` | `deck.json` (панель пользователя), `images\`, `history.db` (30 дней), `crash.log` |
-| `%PROGRAMDATA%\ScriptDeck\` | Опубликованные определения, состояние службы, маркер загрузки |
-| `C:\Program Files\ScriptDeck\` | `ScriptDeck.Service.exe`, `ScriptDeck.Admin.exe` |
-
-Хранилище панели пишется атомарно (временный файл + `File.Replace`) с резервной
-копией `deck.json.bak`. При первом запуске сетка пустая; примеры можно загрузить в настройках. При повреждении JSON открывается пустая панель, а первое успешное сохранение переносит исходный файл в `deck.json.corrupt-*`. Для восстановления закройте приложение и скопируйте `deck.json.bak` в `deck.json`, предварительно сохранив текущий файл.
-
-## Подпись релизного пакета
-
-Production workflow требует `SCRIPTDECK_PUBLISHER_THUMBPRINT` и соответствующий доверенный сертификат подписи кода с закрытым ключом в хранилище `CurrentUser\My` Windows runner. Ключ и сертификат не хранятся в репозитории. Сборка привязывается к отпечатку издателя и проверяет Authenticode-каталог и его содержимое перед установкой и обновлением. Пакеты из PR CI предназначены для разработки: они проверяют состав и контрольные суммы, но не удостоверяют издателя.
-
-## Лицензия
-
-GPL-3.0, см. [`LICENSE`](LICENSE). Использованные сторонние компоненты и их
-лицензии: [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
-Отчёты о проблемах безопасности: [`SECURITY.md`](SECURITY.md).
+MIT. See [`LICENSE`](LICENSE). Dependency notices are tracked in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md); Rust dependency notices must be generated before distribution.

@@ -1,168 +1,116 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      production:
-        type: boolean
-        default: false
-
 permissions:
   contents: read
-
 jobs:
-  build-and-test:
-    name: build / test / package
+  checks:
     runs-on: windows-2025
-    environment: ${{ inputs.production && 'release' || null }}
-
     steps:
-      # ---------------------------------------------------------------- setup
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          dotnet-version: '10.0.100'
-
-      - name: Restore
-        run: dotnet restore ScriptDeck.sln --locked-mode
-
-      # Every dotnet invocation below is wrapped so compiler/test errors surface
-      # as ::error annotations (the authoring agent cannot download raw logs).
-      - name: Build (Release)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $captured = [System.Collections.Generic.List[string]]::new()
-          & dotnet build ScriptDeck.sln -c Release --no-restore 2>&1 | ForEach-Object {
-            $line = "$_"
-            Write-Host $line
-            $captured.Add($line)
-            if ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
-          }
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            Write-Host "::error::dotnet build failed with exit code $code"
-            $tail = $captured | Select-Object -Last 250
-            "### dotnet build output (tail)`n``````text" | Add-Content $env:GITHUB_STEP_SUMMARY
-            $tail | Add-Content $env:GITHUB_STEP_SUMMARY
-            "``````" | Add-Content $env:GITHUB_STEP_SUMMARY
-          }
-          exit $code
-
-      # ---------------------------------------------------------------- tests
-      # The integration tests run real PowerShell scripts; the runner's default
-      # policy may be Restricted. Set a per-user RemoteSigned policy from a
-      # workflow step (the runner executes its own step scripts with Bypass).
-      - name: Allow script execution for integration tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $list = (Get-ExecutionPolicy -List | Out-String) -replace "`r?`n", '%0A'
-          Write-Host "::notice::execution policy scopes:%0A$list"
-          try {
-            Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force -ErrorAction Stop
-            Write-Host "::notice::Set-ExecutionPolicy CurrentUser=RemoteSigned OK; effective now: $(Get-ExecutionPolicy)"
-          } catch {
-            $msg = ("$_") -replace "`r?`n", '%0A'
-            Write-Host "::error::Set-ExecutionPolicy from workflow step failed: $msg"
-            exit 1
-          }
-
-      - name: Unit tests
-        shell: pwsh
-        run: |
-          $captured = [System.Collections.Generic.List[string]]::new()
-          $pending = $null
-          & dotnet test tests/Unit/Unit.csproj -c Release --no-build `
-            --logger "trx;LogFileName=unit.trx" --results-directory TestResults 2>&1 |
-            ForEach-Object {
-              $line = "$_"
-              Write-Host $line
-              $captured.Add($line)
-              if ($pending -ne $null -and $line.Trim() -ne '' -and $line -notmatch '^\s*Failed\s+\S+\s+\[') {
-                $pending += '%0A' + $line.Trim()
-                if ($pending.Split('%0A').Count -ge 10) { Write-Host "::error::$pending"; $pending = $null }
-                return
-              }
-              if ($line -match '^\s*Failed\s+\S+\s+\[') {
-                if ($pending -ne $null) { Write-Host "::error::$pending" }
-                $pending = $line.Trim()
-              }
-              elseif ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
-            }
-          if ($pending -ne $null) { Write-Host "::error::$pending" }
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $tail = $captured | Select-Object -Last 250
-            "### unit tests output (tail)`n``````text" | Add-Content $env:GITHUB_STEP_SUMMARY
-            $tail | Add-Content $env:GITHUB_STEP_SUMMARY
-            "``````" | Add-Content $env:GITHUB_STEP_SUMMARY
-          }
-          exit $code
-
-      - name: Windows integration tests
-        shell: pwsh
-        run: |
-          $captured = [System.Collections.Generic.List[string]]::new()
-          $pending = $null
-          & dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build `
-            --logger "trx;LogFileName=integration.trx" --results-directory TestResults 2>&1 |
-            ForEach-Object {
-              $line = "$_"
-              Write-Host $line
-              $captured.Add($line)
-              if ($pending -ne $null -and $line.Trim() -ne '' -and $line -notmatch '^\s*Failed\s+\S+\s+\[') {
-                $pending += '%0A' + $line.Trim()
-                if ($pending.Split('%0A').Count -ge 12) { Write-Host "::error::$pending"; $pending = $null }
-                return
-              }
-              if ($line -match '^\s*Failed\s+\S+\s+\[') {
-                if ($pending -ne $null) { Write-Host "::error::$pending" }
-                $pending = $line.Trim()
-              }
-              elseif ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
-            }
-          if ($pending -ne $null) { Write-Host "::error::$pending" }
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $tail = $captured | Select-Object -Last 300
-            "### integration tests output (tail)`n``````text" | Add-Content $env:GITHUB_STEP_SUMMARY
-            $tail | Add-Content $env:GITHUB_STEP_SUMMARY
-            "``````" | Add-Content $env:GITHUB_STEP_SUMMARY
-          }
-          exit $code
-
-      - name: Upload test results (TRX)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
         with:
-          name: test-results-${{ github.sha }}
-          path: TestResults/*.trx
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Package and smoke from ZIP
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Format Rust sources
+        run: cargo fmt --all
+      - name: Generate dependency lockfile
+        run: cargo generate-lockfile
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust tests
+        shell: pwsh
+        run: |
+          cargo test -p deck-core --locked *> cargo-test.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content cargo-test.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
+            Select-String -Path cargo-test.log -Pattern '(?i)(^error|error:|failed|panic|could not|requires rustc|not found|fatal)' | Select-Object -Last 20 | ForEach-Object { Write-Host "::error title=Rust failure::$($_.Line -replace '%','%25')" }
+            exit $code
+          }
+          Get-Content cargo-test.log -Tail 25
+      - name: Frontend install
+        working-directory: frontend
+        run: npm ci
+      - name: Frontend typecheck and build
+        working-directory: frontend
+        run: npm run build
+      - name: Tauri application compile check
         shell: pwsh
         env:
-          SCRIPTDECK_PRODUCTION: ${{ inputs.production }}
-          ScriptDeckPublisherThumbprint: ${{ inputs.production && vars.SCRIPTDECK_PUBLISHER_THUMBPRINT || '' }}
+          CARGO_BUILD_JOBS: 2
         run: |
-          if ($env:SCRIPTDECK_PRODUCTION -eq 'true') {
-            ./build/Pack.ps1 -Smoke -RequireSignature
-          } else {
-            ./build/Pack.ps1 -Smoke
+          cargo check -p scriptdeck --locked *> cargo-app.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $details = Get-Content cargo-app.log -Tail 80
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Tauri compile log tail::$message"
+            exit $code
           }
-
-      - name: Upload tested ZIP
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          Get-Content cargo-app.log -Tail 25
+      - name: Build release executable with Tauri
+        run: npm exec --prefix frontend -- tauri build --no-bundle
+      - name: Windows launch smoke test
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'target/release/ScriptDeck.exe'
+          if (-not (Test-Path $exe)) { throw "Release executable not found: $exe" }
+          $process = Start-Process -FilePath $exe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $process.Refresh()
+            if ($process.HasExited) { throw "ScriptDeck exited during startup with code $($process.ExitCode)" }
+            foreach ($dir in @('config','data','images','scripts','log','tmp')) {
+              if (-not (Test-Path (Join-Path (Split-Path $exe) $dir))) { throw "Portable data directory missing: $dir" }
+            }
+            Write-Host 'ScriptDeck.exe remained alive after launch and initialized portable folders.'
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
+      - name: Stage tested application artifact
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'staging/ScriptDeck'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'target/release/ScriptDeck.exe' $stage
+          Copy-Item 'README.md','LICENSE','THIRD-PARTY-NOTICES.md' $stage
+          $lines = Get-ChildItem $stage -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content (Join-Path $stage 'SHA256SUMS.txt') -Encoding ascii
+      - name: Rust lint
+        shell: pwsh
+        run: |
+          cargo clippy -p deck-core --all-targets --locked -- -D warnings *> cargo-clippy.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $details = Get-Content cargo-clippy.log -Tail 80
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Clippy log tail::$message"
+            exit $code
+          }
+          Get-Content cargo-clippy.log -Tail 25
+      - name: Upload built ScriptDeck application
+        uses: actions/upload-artifact@v4
         with:
           name: ScriptDeck-win-x64-${{ github.sha }}
-          path: ScriptDeck-win-x64.zip
+          path: staging/ScriptDeck/*
           if-no-files-found: error
+          retention-days: 30
+      - name: Upload lockfile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock-${{ github.sha }}
+          path: Cargo.lock
+          if-no-files-found: warn
