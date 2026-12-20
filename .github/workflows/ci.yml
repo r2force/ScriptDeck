@@ -20,30 +20,57 @@ jobs:
       - name: Check Rust formatting
         shell: pwsh
         run: |
+          # Per-step annotation budget is 10: the first chunk group is
+          # emitted here, the rest in the next step.
           $ErrorActionPreference = 'Continue'
           cargo fmt --all *> fmt-run.log
           $fmtExit = $LASTEXITCODE
-          if ($fmtExit -ne 0) {
-            $tail = (Get-Content fmt-run.log -Tail 40) -join ' | '
-            Write-Host "::error title=cargo fmt failed::$tail"
-            exit 1
-          }
           git diff --output=fmt.patch -- '*.rs'
           $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
-          if (-not ($patch -and $patch.Length -gt 0)) {
-            Write-Host 'Rust sources are rustfmt-clean.'
-            exit 0
+          if ($fmtExit -ne 0) {
+            Copy-Item fmt-run.log fmt-fail.log
+            "FMT_FAIL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
-          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
+          if ($patch -and $patch.Length -gt 0) {
+            "FMT_PATCH=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
+            $chunk = 4000
+            $total = [int][Math]::Ceiling($b64.Length / $chunk)
+            for ($i = 1; $i -le [Math]::Min(10, $total); $i++) {
+              $start = ($i - 1) * $chunk
+              $len = [Math]::Min($chunk, $b64.Length - $start)
+              Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
+            }
+          }
+          exit 0
+      - name: Emit fmt chunks 11-20
+        if: env.FMT_PATCH == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'fmt.patch')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
-          for ($i = 1; $i -le $total; $i++) {
+          for ($i = 11; $i -le [Math]::Min(20, $total); $i++) {
             $start = ($i - 1) * $chunk
             $len = [Math]::Min($chunk, $b64.Length - $start)
             Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
           }
-          Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
-          exit 1
+      - name: Enforce formatting
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if ($env:FMT_FAIL -eq '1') {
+            $tail = (Get-Content fmt-fail.log -Tail 40) -join ' | '
+            Write-Host "::error title=cargo fmt failed::$tail"
+            exit 1
+          }
+          if ($env:FMT_PATCH -eq '1') {
+            Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
+            exit 1
+          }
+          Write-Host 'Rust sources are rustfmt-clean.'
+
   checks:
     runs-on: windows-2025
     env:

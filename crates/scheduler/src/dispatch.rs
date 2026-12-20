@@ -273,7 +273,7 @@ mod tests {
         let mut scheduler = Scheduler::default();
         let mut dispatcher = Dispatcher::new(4);
         let mut starts: Vec<(Uuid, u32, u32)> = Vec::new();
-        let mut record = |report: &DispatchReport, h: u32, m: u32, starts: &mut Vec<(Uuid, u32, u32)>| {
+        let record = |report: &DispatchReport, h: u32, m: u32, starts: &mut Vec<(Uuid, u32, u32)>| {
             for id in &report.started {
                 starts.push((*id, h, m));
             }

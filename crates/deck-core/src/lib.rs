@@ -425,9 +425,10 @@ mod tests {
         assert_eq!(rev, 1);
         d.revision = 1;
         assert_eq!(load_deck(&path).unwrap(), d);
-        assert!(path.with_extension("json.bak").exists());
         let rev = save_deck(&path, &d).unwrap();
         assert_eq!(rev, 2);
+        // The second save backs up the first version.
+        assert!(path.with_extension("json.bak").exists());
         assert!(!dir.path().join("deck.json.lock").exists());
     }
 
@@ -507,7 +508,10 @@ mod tests {
     fn reading_a_valid_file_never_changes_the_backup() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deck.json");
-        save_deck(&path, &Deck::default()).unwrap();
+        let mut deck = Deck::default();
+        save_deck(&path, &deck).unwrap();
+        deck.revision = 1;
+        save_deck(&path, &deck).unwrap(); // second save creates the backup
         let backup = path.with_extension("json.bak");
         let bak_before = fs::read(&backup).unwrap();
         let listing_before = fs::read_dir(dir.path()).unwrap().count();
