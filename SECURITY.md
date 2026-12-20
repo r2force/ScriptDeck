@@ -1,59 +1,7 @@
-# Политика безопасности ScriptDeck
+# Security policy
 
-## Поддерживаемые версии
+The Rust/Tauri migration is in progress; no production-ready release is currently declared. Please do not use the demo frontend to execute untrusted scripts. Scripts, when implemented, are intended to run as the logged-in user and will not be sandboxed.
 
-| Версия | Поддержка |
-| --- | --- |
-| 1.0.x | ✅ активно |
+Report vulnerabilities through GitHub Security Advisories (private vulnerability reporting) for `r2force/ScriptDeck`; do not disclose exploit details in public issues. Include the affected commit, reproducible steps, impact and any proof of concept. Maintainers should acknowledge reports within three business days when possible.
 
-## Как сообщить об уязвимости
-
-Пользуйтесь **GitHub Security Advisories** (Private vulnerability reporting)
-репозитория `r2force/ScriptDeck` — так отчёт увидят только maintains репозитория.
-Публичные issues для уязвимостей не используйте. Ожидаемое время первого ответа —
-3 рабочих дня.
-
-Пожалуйста, приложите: версию/коммит, шаги воспроизведения, влияние
-(что может сделать злоумышленник) и, по возможности, PoC.
-
-## Что защищено и как
-
-- **Изоляция службы.** ScriptDeck работает как Windows-служба в сессии 0 от
-  виртуальной учётной записи `NT SERVICE\ScriptDeck` без пароля. Служба не
-  исполняет файлы пользователя — только опубликованную копию определений из
-  `ProgramData\ScriptDeck`, и только после их проверки (`ButtonValidator`).
-- **Согласие на публикацию.** Единственный путь записать определения в ProgramData —
-  `ScriptDeck.Admin.exe` с манифестом `requireAdministrator`. Приложение показывает
-  полный содержательный список кнопок (метки, cron, интерпретатор, тайм-аут,
-  каталог, начало скрипта) до нажатия «Публиковать».
-- **Контроль доступа к данным службы.** `ProgramData\ScriptDeck` наследование
-  отключено: `SY`/`BA` — полный доступ, служба — RX на определения и запись в
-  `state\`, SID публикатора — чтение. Никакие «все» (Everyone/Users) не выдаются.
-- **Именованный канал.** `NamedPipeServerStreamAcl` с явной DACL
-  (SY/BA полный доступ, только интерактивные пользователи на чтение/запись),
-  отказ в обслуживании, если publisher.json/Sid отсутствует (fail-closed),
-  проверка SID клиента через `GetImpersonationUserName`, размер запроса ≤ 64 КБ.
-  Удалённые клиенты отклоняются.
-- **ExecutionPolicy.** Панель запускает PowerShell с `-ExecutionPolicy Bypass`
-  (только для процесса `powershell.exe` этого запуска). Системная и пользовательская
-  политика не меняются. Политика, навязанная групповой политикой (GPO), имеет приоритет
-  над флагом: её блокировка по-прежнему показывается в панели с объяснением.
-  Bypass не является границей безопасности: скрипты панели и так выполняются
-  от имени пользователя, а публикация для службы требует явного подтверждения.
-- **Минимум данных в логах.** Журнал и `service.log` содержат только метаданные
-  запуска (кто/когда/статус/код/длительность). Тела скриптов и полный вывод
-  в файлы не сохраняются; `crash.log` пишет только стектрейсы исключений.
-- **Отмена и тайм-ауты.** Каждый запуск находится в Job Object
-  (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`); отмена и тайм-аут убивают дерево
-  процессов, а не только оболочку. Параллельный повтор одной задачи отклоняется
-  именованным мьютексом.
-- **Ограничение вывода.** Вывод скрипта обрезается (120 тыс. символов, 64 КБ на
-  строку), чтобы консольный скрипт не исчерпал память панели.
-
-## Что не заявляется
-
-- Скрипты выполняются с теми правами, которыми обладает запускающая сторона
-  (пользователь в ручном режиме, служба — в своём контуре). ScriptDeck не
-  является песочницей для недоверенных скриптов: доверие к содержимому кнопки
-  остаётся на пользователе/администраторе.
-- Панель не шифрует `deck.json` и историю — это локальные данные текущего профиля.
+Until a native runner is implemented, this repository makes no claim that script execution, process isolation, log redaction, installer or release artifact security has been validated. Before shipping, review all Rust dependencies, generate complete third-party notices, test IPC capability boundaries, and perform Windows clean-VM acceptance.

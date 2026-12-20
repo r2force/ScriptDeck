@@ -1,0 +1,31 @@
+[package]
+name = "scriptdeck"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.80"
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+deck-core = { path = "../crates/deck-core" }
+deck-runner = { path = "../crates/runner" }
+deck-scheduler = { path = "../crates/scheduler" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows-sys = { version = "0.59", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[[bin]]
+name = "ScriptDeck"
+path = "src/main.rs"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

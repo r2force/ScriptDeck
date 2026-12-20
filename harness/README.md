@@ -1,21 +1,10 @@
-# Harness — заметки для агентов
+# ScriptDeck harness
 
-Этот каталог — постоянная память проекта для агентов, продолжающих работу над
-ScriptDeck. **Всё, что вы узнали полезного (рецепты, грабли, отклонения от плана),
-обязательно записывайте сюда и комитьте вместе с кодом.**
+Permanent memory for agents working on the Rust migration. Read this file and `observations.md` before changing architecture.
 
-| Файл | Содержимое |
-| --- | --- |
-| [`recipes.md`](recipes.md) | Как сделать: генерация иконок, публикация, ACL, CI-проверка, добавление вида/теста |
-| [`observations.md`](observations.md) | Отклонения от плана, известные грабли C#/WPF/CI, пин версий и SHA, текущие TODO |
+- `observations.md`: status, known gaps, and verified observations.
+- `recipes.md`: build, test, and packaging recipes.
+- Product requirements: `plan/rust/public/ScriptDeck-plan.md`.
+- Visual reference/mock: `plan/rust/` (demo-only; do not treat mock behavior as implementation).
 
-Правила:
-
-1. **Не теряйте наблюдения.** Если что-то пришлось чинить дважды — записано в
-   `observations.md` в разделе «Грабли».
-2. **План главный.** `plan/PLAN.md` — спецификация; веб-макет `plan/src/App.tsx`
-   + `plan/src/index.css` — источник правды по вёрстке и палитре.
-3. **Значимые изменения — комить и пушить** в рабочую ветку, затем PR в `main`.
-4. **CI — единственная сборка.** Локального .NET SDK и доступа к nuget.org в
-   авторском окружении нет: проверяйте компиляцию прогоном GitHub Actions
-   (см. `observations.md` → «CI-итерации»).
+Keep notes factual. Mark a check as passed only with the command/environment and result. Rust and Windows integration require a suitable toolchain/Windows runner; frontend-only checks do not validate native IPC or execution.

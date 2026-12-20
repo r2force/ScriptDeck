@@ -1,0 +1,50 @@
+#![cfg(windows)]
+use deck_core::{ScriptButton, Shell};
+use deck_runner::RunManager;
+use std::{fs, sync::Arc, thread, time::{Duration, Instant}};
+use uuid::Uuid;
+
+fn fixture(command: &str, timeout_seconds: u32) -> (tempfile::TempDir, ScriptButton) {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] { fs::create_dir_all(root.path().join(dir)).unwrap(); }
+    let button = ScriptButton { id: Uuid::new_v4(), name: "Windows test".into(), icon: 0, color: 0,
+        shell: Shell::Powershell, command: command.into(), working_dir: ".".into(), timeout_seconds,
+        confirm: false, cron: None, enabled: true };
+    (root, button)
+}
+
+#[test]
+fn executes_powershell_and_captures_cyrillic_output() {
+    let (root, button) = fixture("Write-Output 'Привет ScriptDeck'", 10);
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(result.stdout.contains("Привет ScriptDeck"), "stdout: {}", result.stdout);
+    assert!(!result.timed_out && !result.cancelled);
+}
+
+#[test]
+fn enforces_timeout_and_kills_process_tree() {
+    let (root, button) = fixture("Start-Sleep -Seconds 8", 1);
+    let started = Instant::now();
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert!(result.timed_out);
+    assert!(started.elapsed() < Duration::from_secs(6));
+}
+
+#[test]
+fn cancellation_is_observed_and_duplicate_run_is_rejected() {
+    let (root, button) = fixture("Start-Sleep -Seconds 8", 30);
+    let root_path = root.path().to_path_buf();
+    let manager = Arc::new(RunManager::default());
+    let worker = manager.clone();
+    let id = button.id;
+    let handle = thread::spawn(move || worker.run(&root_path, &button).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !manager.is_running(id) && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
+    assert!(manager.is_running(id));
+    let mut duplicate = fixture("Write-Output 'duplicate'", 5).1;
+    duplicate.id = id;
+    assert_eq!(manager.run(root.path(), &duplicate).unwrap_err().to_string(), "Кнопка уже выполняется");
+    assert!(manager.cancel(id));
+    assert!(handle.join().unwrap().cancelled);
+}

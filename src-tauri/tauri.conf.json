@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ScriptDeck",
+  "version": "1.0.0",
+  "identifier": "ru.scriptdeck.app",
+  "build": { "beforeDevCommand": "npm --prefix frontend run dev", "devUrl": "http://localhost:1420", "beforeBuildCommand": "npm --prefix frontend run build", "frontendDist": "../frontend/dist" },
+  "app": {
+    "windows": [{ "label": "main", "title": "ScriptDeck", "width": 1280, "height": 820, "minWidth": 760, "minHeight": 560, "center": true }],
+    "security": { "csp": "default-src 'self'; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" }
+  },
+  "bundle": { "active": false }
+}

@@ -4,6 +4,13 @@ bin/
 obj/
 TestResults/
 staging/
+target/
+frontend/node_modules/
+frontend/dist/
+Cargo.lock.tmp
+*.db
+*.db-shm
+*.db-wal
 *.user
 *.suo
 *.tmp
