@@ -391,6 +391,7 @@ impl RunLock {
             .create(true)
             .read(true)
             .write(true)
+            .truncate(false)
             .open(&path)
             .map_err(|e| {
                 RunError::Prepare(format!("Не удалось открыть блокировку запуска: {e}"))
