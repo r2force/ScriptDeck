@@ -42,6 +42,7 @@ pub struct RunOutput {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+    pub executed_command: String,
     pub output_truncated: bool,
     pub error: Option<String>,
 }
@@ -92,6 +93,12 @@ fn run_windows(root: &Path, button: &ScriptButton, cancel: Arc<AtomicBool>) -> R
     let script = root.join("tmp").join(format!("scriptdeck-{}.{}", button.id, ext));
     write_script(&script, button).map_err(RunError::Prepare)?;
 
+    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let executable = match button.shell { Shell::Powershell => system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"), Shell::Cmd => system_root.join(r"System32\cmd.exe") };
+    let executed_command = match button.shell {
+        Shell::Powershell => format!("\"{}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"", executable.display(), script.display()),
+        Shell::Cmd => format!("\"{}\" /d /s /c \"\\\"{}\\\"\"", executable.display(), script.display()),
+    };
     let mut command = match button.shell {
         Shell::Powershell => {
             let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -130,7 +137,7 @@ fn run_windows(root: &Path, button: &ScriptButton, cancel: Arc<AtomicBool>) -> R
     let _ = fs::remove_file(&script);
     Ok(RunOutput {
         button_id: button.id, started_at: started.to_rfc3339(), duration_ms: clock.elapsed().as_millis() as u64,
-        exit_code: exit.and_then(|s| s.code()), cancelled, timed_out, stdout, stderr,
+        exit_code: exit.and_then(|s| s.code()), cancelled, timed_out, stdout, stderr, executed_command,
         output_truncated: out_truncated.load(Ordering::Relaxed) || err_truncated.load(Ordering::Relaxed),
         error: timed_out.then(|| format!("Превышен тайм-аут {} с", button.timeout_seconds)),
     })

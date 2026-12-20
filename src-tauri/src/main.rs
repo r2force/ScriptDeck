@@ -32,11 +32,11 @@ async fn run_button(app: AppHandle, state: tauri::State<'_, AppState>, button_id
     let button = deck.buttons.into_iter().find(|b| b.id == button_id).ok_or_else(|| "Кнопка не найдена в сохранённой панели".to_owned())?;
     if !button.enabled { return Err("Кнопка выключена".into()); }
     let root = state.paths.root.clone();
-    let button_name = button.name.clone();
+    let button_meta = button.clone();
     let manager = app.state::<Arc<RunManager>>().inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || manager.run(&root, &button).map_err(|e| e.to_string()))
         .await.map_err(|e| format!("Ошибка рабочего потока: {e}"))??;
-    record_run(&app.state::<AppState>(), &button_name, &result);
+    record_run(&app.state::<AppState>(), &button_meta, &result);
     Ok(result)
 }
 #[tauri::command]
@@ -57,9 +57,9 @@ fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     windows_service::request_elevation(&state.paths.root, false)
 }
 
-fn record_run(state: &AppState, name: &str, result: &RunOutput) {
+fn record_run(state: &AppState, button: &deck_core::ScriptButton, result: &RunOutput) {
     if let (Ok(started_at), Ok(mut runs)) = (chrono::DateTime::parse_from_rfc3339(&result.started_at), state.runs.lock()) {
-        runs.insert(0, RunRecord { id: Uuid::new_v4(), button_id: result.button_id, button_name: name.to_owned(), started_at: started_at.with_timezone(&chrono::Utc), duration_ms: result.duration_ms, exit_code: result.exit_code, cancelled: result.cancelled, error: result.error.clone() });
+        runs.insert(0, RunRecord { id: Uuid::new_v4(), button_id: result.button_id, button_name: button.name.clone(), shell: format!("{:?}", button.shell), command: result.executed_command.clone(), source: "Вручную".into(), stdout: result.stdout.clone(), stderr: result.stderr.clone(), started_at: started_at.with_timezone(&chrono::Utc), duration_ms: result.duration_ms, exit_code: result.exit_code, cancelled: result.cancelled, error: result.error.clone() });
         runs.truncate(500);
     }
 }

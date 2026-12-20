@@ -7,10 +7,10 @@
 - README is now a user guide (Russian); examples were extracted to `frontend/src/button-examples.json`. New-button form styling explicitly exposes checkbox and dark input text.
 - Verified locally: `cd frontend && npm ci && npm test -- --run && npm run build` (5 frontend tests passed; TypeScript/Vite production build passed; npm audit reported zero vulnerabilities during npm ci).
 - Not verified locally: Rust tests, formatting, clippy, native Tauri build, Windows packaging or Windows runtime. `cargo` is unavailable in this environment. `npm test` before `npm ci` failed because dependencies were not installed; after `npm ci` it passed.
-- UI follow-up still required for the requested full run-details view: command line as actually invoked with all arguments, captured output, shell, manual/scheduled origin, exit code, date/time, duration in the history list and event detail. Current history is in-memory/incomplete and its modal does not provide this complete information. Do not persist captured command output without revisiting the repository's privacy/security rule.
-- Grid currently allows columns 1–8 only. User-requested row count and button size controls have not been implemented.
-- Cron editor exists in the new-button dialog; UI needs a usability check and user-facing guidance/preview for creating schedules.
-- Still incomplete: durable SQLite run history; output/complete run metadata in persistent history; row and button-size controls; reliable completed service-run display; WebView2 Fixed Runtime and portable ZIP; WebdriverIO/E2E; clean-VM tests; service lifecycle/security acceptance; and final release acceptance matrix.
+- Manual run details now include the generated interpreter command and args, stdout/stderr, shell, launch source, exit code, timestamp, and duration in an in-memory event record. The main panel shows the latest run detail instead of the old latest-runs table; selecting a journal entry opens the same detail view. History remains in-memory only and service-scheduled runs are not yet fed into this UI journal.
+- Grid now has persisted column and row settings plus button-size scaling. Rows constrain the visible grid area; overflow is scrollable.
+- Cron editor has inline five-field guidance and an example. Schedule execution remains Windows-service-only.
+- Still incomplete: durable SQLite run history; output/complete run metadata in persistent history; reliable completed service-run display; WebView2 Fixed Runtime and portable ZIP; WebdriverIO/E2E; clean-VM tests; service lifecycle/security acceptance; and final release acceptance matrix.
 
 ## Portability and service boundary
 

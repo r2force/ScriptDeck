@@ -26,13 +26,17 @@ pub struct ScriptButton {
 pub enum Shell { Powershell, Cmd }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Deck { pub version: u32, pub columns: u8, pub buttons: Vec<ScriptButton> }
-impl Default for Deck { fn default() -> Self { Self { version: SCHEMA_VERSION, columns: 4, buttons: vec![] } } }
+pub struct Deck { pub version: u32, pub columns: u8, #[serde(default = "default_rows")] pub rows: u8, #[serde(default = "default_button_size")] pub button_size: u8, pub buttons: Vec<ScriptButton> }
+fn default_rows() -> u8 { 2 }
+fn default_button_size() -> u8 { 100 }
+impl Default for Deck { fn default() -> Self { Self { version: SCHEMA_VERSION, columns: 4, rows: 2, button_size: 100, buttons: vec![] } } }
 
 impl Deck {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != SCHEMA_VERSION { return Err(format!("Неподдерживаемая версия панели: {}", self.version)); }
         if !(1..=8).contains(&self.columns) { return Err("Число столбцов должно быть от 1 до 8".into()); }
+        if !(1..=8).contains(&self.rows) { return Err("Число строк должно быть от 1 до 8".into()); }
+        if !(70..=150).contains(&self.button_size) { return Err("Размер кнопок должен быть от 70 до 150 процентов".into()); }
         if self.buttons.len() > 64 { return Err("Панель не может содержать больше 64 кнопок".into()); }
         let mut ids = std::collections::HashSet::new();
         for b in &self.buttons {
@@ -47,7 +51,8 @@ impl Deck {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RunRecord { pub id: Uuid, pub button_id: Uuid, pub button_name: String, pub started_at: DateTime<Utc>, pub duration_ms: u64, pub exit_code: Option<i32>, pub cancelled: bool, pub error: Option<String> }
+#[serde(rename_all = "camelCase")]
+pub struct RunRecord { pub id: Uuid, pub button_id: Uuid, pub button_name: String, pub shell: String, pub command: String, pub source: String, pub stdout: String, pub stderr: String, pub started_at: DateTime<Utc>, pub duration_ms: u64, pub exit_code: Option<i32>, pub cancelled: bool, pub error: Option<String> }
 
 pub struct PortablePaths { pub root: PathBuf, pub config: PathBuf, pub data: PathBuf, pub images: PathBuf, pub scripts: PathBuf, pub logs: PathBuf, pub temp: PathBuf, pub webview: PathBuf }
 impl PortablePaths {
