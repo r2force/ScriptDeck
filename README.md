@@ -8,7 +8,7 @@ Portable Windows x64 script dashboard — Rust + Tauri 2 + React. The product pl
 
 Extract the eventual `ScriptDeck-win-x64.zip` to a user-writable folder and run `ScriptDeck.exe` as a standard user. Application-owned configuration, images, scripts, logs, SQLite and WebView2 profile must remain beside the executable. The Tauri shell creates `config`, `data`, `images`, `scripts`, `log` and `tmp` beside the executable and fails on write denial. The normal launch remains unprivileged and does not register system components. Windows users may explicitly install the optional background scheduler from Settings; that action requests administrator approval, registers a Windows service, and leaves data in the chosen application folder. Uninstalling the service also requires approval. The service runs under its own low-privilege virtual account. The WebView2 profile has not yet been proven portable; the overall data-location requirements are not fully met.
 
-Ordinary launch remains portable: no automatic installer, UAC prompt or service registration. By default schedules run only while ScriptDeck is open. From Settings, a user may explicitly request installation of the optional scheduler service; Windows then prompts for administrator approval. The service runs as the low-privilege `NT SERVICE\ScriptDeck` virtual account, reads the deck from the app folder, and starts with Windows. Removing it is also an explicit elevated action. Windows PowerShell 5.1 and cmd are system dependencies. WebView2 Fixed Version bundling and clean-machine support are pending; no offline launch claim is made yet.
+Ordinary launch remains portable: no automatic installer, UAC prompt or service registration. By default schedules run only while ScriptDeck is open. From Settings, a user may explicitly request installation of the optional scheduler service; Windows then prompts for administrator approval. The service runs as the low-privilege `NT SERVICE\ScriptDeck` virtual account, reads the deck from the app folder, and starts with Windows. Removing it is also an explicit elevated action. The service path currently has CI compile/smoke coverage but has not yet passed manual install/uninstall and clean-VM security acceptance; treat it as experimental. Windows PowerShell 5.1 and cmd are system dependencies. WebView2 Fixed Version bundling and clean-machine support are pending; no offline launch claim is made yet.
 
 ## Получение проверенной CI-сборки
 
@@ -21,13 +21,13 @@ Requirements: stable Rust (rustfmt and clippy), Node.js as specified by the fron
 ```sh
 cargo generate-lockfile       # required while Cargo.lock is not committed
 cargo fmt --all
-cargo test -p deck-core --locked
+cargo test -p deck-core -p deck-runner -p deck-scheduler --locked
 cd frontend
 npm ci
 npm run build
 cd ..
 cargo check -p scriptdeck --locked
-cargo clippy -p deck-core --all-targets --locked -- -D warnings
+cargo clippy -p deck-core -p deck-runner -p deck-scheduler --all-targets --locked -- -D warnings
 npm run tauri:build           # Windows: builds the native EXE (no installer)
 ```
 

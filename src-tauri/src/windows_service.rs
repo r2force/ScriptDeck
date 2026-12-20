@@ -75,28 +75,50 @@ fn install(root: &Path) -> Result<(), String> {
     let install_dir = program_files.join("ScriptDeck");
     std::fs::create_dir_all(&install_dir).map_err(|e| format!("Не удалось подготовить каталог службы: {e}"))?;
     let service_exe = install_dir.join("ScriptDeckService.exe");
+    if service_exe.exists() { return Err("Файл службы уже существует; проверьте предыдущую установку в Program Files\\ScriptDeck".into()); }
     std::fs::copy(&source, &service_exe).map_err(|e| format!("Не удалось установить исполняемый файл службы: {e}"))?;
 
-    run_tool("icacls.exe", &[root.as_os_str().to_os_string(), "/grant".into(), format!("{VIRTUAL_ACCOUNT}:(OI)(CI)RX").into(), "/T".into(), "/C".into()])?;
-    for dir in ["data", "tmp", "log"] {
-        run_tool("icacls.exe", &[root.join(dir).as_os_str().to_os_string(), "/grant".into(), format!("{VIRTUAL_ACCOUNT}:(OI)(CI)M").into(), "/T".into(), "/C".into()])?;
-    }
     let command = format!("\"{}\" --service --root \"{}\"", service_exe.display(), root.display());
     if let Err(error) = run_tool("sc.exe", &[
         "create".into(), SERVICE_NAME.into(), "binPath=".into(), command.into(),
         "start=".into(), "auto".into(), "obj=".into(), VIRTUAL_ACCOUNT.into(),
         "DisplayName=".into(), DISPLAY_NAME.into(),
     ]) {
-        let _ = std::fs::remove_file(&service_exe);
+        remove_service_binary(&service_exe, &install_dir);
         return Err(error);
+    }
+    if let Err(error) = grant_service_acl(&root) {
+        let _ = run_tool("sc.exe", &["delete".into(), SERVICE_NAME.into()]);
+        revoke_service_acl(&root);
+        remove_service_binary(&service_exe, &install_dir);
+        return Err(format!("Не удалось выдать службе доступ к папкам: {error}"));
     }
     let _ = run_tool("sc.exe", &["description".into(), SERVICE_NAME.into(), "ScriptDeck cron job runner".into()]);
     if let Err(error) = run_tool("sc.exe", &["start".into(), SERVICE_NAME.into()]) {
+        let _ = run_tool("sc.exe", &["stop".into(), SERVICE_NAME.into()]);
         let _ = run_tool("sc.exe", &["delete".into(), SERVICE_NAME.into()]);
-        let _ = std::fs::remove_file(&service_exe);
+        revoke_service_acl(&root);
+        remove_service_binary(&service_exe, &install_dir);
         return Err(format!("Служба зарегистрирована, но не запустилась: {error}"));
     }
     Ok(())
+}
+
+fn grant_service_acl(root: &Path) -> Result<(), String> {
+    run_tool("icacls.exe", &[root.as_os_str().to_os_string(), "/grant".into(), format!("{VIRTUAL_ACCOUNT}:(OI)(CI)RX").into(), "/T".into(), "/C".into()])?;
+    for dir in ["data", "tmp", "log"] {
+        run_tool("icacls.exe", &[root.join(dir).as_os_str().to_os_string(), "/grant".into(), format!("{VIRTUAL_ACCOUNT}:(OI)(CI)M").into(), "/T".into(), "/C".into()])?;
+    }
+    Ok(())
+}
+
+fn revoke_service_acl(root: &Path) {
+    let _ = run_tool("icacls.exe", &[root.as_os_str().to_os_string(), "/remove".into(), VIRTUAL_ACCOUNT.into(), "/T".into(), "/C".into()]);
+}
+
+fn remove_service_binary(service_exe: &Path, install_dir: &Path) {
+    let _ = std::fs::remove_file(service_exe);
+    let _ = std::fs::remove_dir(install_dir);
 }
 
 fn uninstall(root: &Path) -> Result<(), String> {
@@ -107,13 +129,15 @@ fn uninstall(root: &Path) -> Result<(), String> {
         thread::sleep(Duration::from_millis(500));
     }
     run_tool("sc.exe", &["delete".into(), SERVICE_NAME.into()])?;
-    if let Ok(root) = root.canonicalize() {
-        let _ = run_tool("icacls.exe", &[root.as_os_str().to_os_string(), "/remove".into(), VIRTUAL_ACCOUNT.into(), "/T".into(), "/C".into()]);
+    for _ in 0..20 {
+        if !status().installed { break; }
+        thread::sleep(Duration::from_millis(250));
     }
+    if status().installed { return Err("Служба помечена на удаление Windows; закройте консоль служб и повторите проверку".into()); }
+    if let Ok(root) = root.canonicalize() { revoke_service_acl(&root); }
     if let Some(program_files) = std::env::var_os("ProgramFiles") {
         let dir = PathBuf::from(program_files).join("ScriptDeck");
-        let _ = std::fs::remove_file(dir.join("ScriptDeckService.exe"));
-        let _ = std::fs::remove_dir(dir);
+        remove_service_binary(&dir.join("ScriptDeckService.exe"), &dir);
     }
     Ok(())
 }

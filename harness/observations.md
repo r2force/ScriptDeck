@@ -2,25 +2,24 @@
 
 ## Status (2026-12-20)
 
-- The repository was advanced on `main` to include `plan/rust/public/ScriptDeck-plan.md` and `plan/rust` UI reference/mock. The mock contains demo-only state in browser localStorage and explicitly does not run commands or schedules. Do not call it a finished app.
-- Replaced the C# project tree with a Rust workspace scaffold: `deck-core` models/validation/portable JSON persistence and a Tauri command shell. This is an incomplete migration, not release-ready.
-- `cargo`/`rustc` are not available in the current authoring environment. Never claim cargo checks passed unless run in CI/Windows.
-- Windows Tauri builds require `src-tauri/icons/icon.ico` even when installer bundling is disabled because `tauri-build` generates a Windows resource file. The first app compile check exposed this; a small project icon is now included.
-- CI's `cargo generate-lockfile` must be invoked without `--workspace`; Cargo does not accept that option for this subcommand. Initial Windows CI caught this command error; verify the subsequent run through Actions before trusting the toolchain/test setup.
-- Remaining blockers: connect React state to Tauri IPC; actual process execution, cancellation/job object, cron scheduler, SQLite history, safe image import, tray lifecycle, WebView2 fixed runtime inclusion/portable ZIP, Windows acceptance, and release workflow. Frontend mock currently remains demonstrative.
+- Current branch: `arena/9ae947ba-scriptdeck`. Rust/Tauri code has been advanced beyond the initial scaffold, but the product is not release-ready.
+- The React/Tauri UI now loads and saves deck definitions via native IPC, runs PowerShell/cmd scripts on Windows, supports cancellation/timeouts and output capture, previews five-field cron expressions, and can run a local scheduler while the UI is open. JSON settings and in-memory execution history are not equivalent to the planned SQLite history.
+- An opt-in Windows scheduler service has been added in `src-tauri/src/windows_service.rs`. Settings has an Install Service action that invokes Windows `runas` (UAC) and, only after approval, copies the executable to Program Files, registers an auto-start SCM service under `NT SERVICE\ScriptDeck`, sets ACLs, and starts it. Uninstall is also elevated. Ordinary app launch does not register a service or request elevation. The service reads config from the app folder and runs scripts under its virtual service account.
+- Service registration, account ACLs, UAC cancellation, stop/delete, boot startup and script execution as the virtual account have not yet been manually exercised on a clean Windows VM. Treat the service implementation as unverified until these are tested.
+- Current Windows CI run `50635002825` for commit `9d34375` has passed Rust tests, frontend build and Tauri compile check; Release Tauri build is still running at the time of this note. Do not call the full workflow green until its run status is `success`.
+- Previous Windows CI `50632801030` passed all steps (including Tauri release build, smoke launch, artifact staging and Clippy) for the pre-service HEAD `d1eef6b`. It verifies the basic runner/scheduler but does not verify service installation.
+- The runner kills child-process trees with `taskkill`, has a hard timeout and bounds captured output. It is not a sandbox. Manual runs use the current user; background runs use the low-privilege virtual service account. Users must review scripts and ensure the app folder stays at the registered path after service installation.
+- Cron weekday values are normalized from Unix convention (Sunday=0/7) to the parser's numbering. Missed occurrences over a short grace window are skipped. DST behavior, overlap across app/service transitions and sleep/resume require further tests.
+- Frontend `npm run build` and `npm audit` pass locally; `npm audit` reported zero vulnerabilities. Local `cargo`/`rustc` are unavailable, so Windows CI is the Rust compiler/test authority.
+- CI generates `Cargo.lock` transiently and uploads it; it is not committed. Reproducible locked builds still need a committed lockfile.
+- Still incomplete: durable SQLite run history; reliable display of completed service runs in the UI; WebView2 Fixed Runtime staging and final portable ZIP; WebdriverIO/E2E interaction; clean-VM tests; safe import/export of scripts/images; tray lifecycle; complete installer rollback and permission restoration; and final acceptance matrix.
 
-## Important portability note
+## Portability and service boundary
 
-`PortablePaths` resolves beside the executable and fails when it cannot create/write app directories. This is intentional: do not add AppData/TEMP fallback. Validate behavior on Windows, including atomic replacement (Windows rename semantics differ), permissions, paths with spaces/Cyrillic, and WebView2 runtime/profile location.
+`PortablePaths` resolves beside the executable and fails when it cannot create/write app directories; do not add AppData/TEMP fallback. Normal launch remains standard-user and self-contained. Installing the optional Windows service is a separate, explicit system change that requires UAC and stores a service binary under Program Files while reading the configuration from the app folder. Moving that folder after installation can break the registered service; removal must be performed explicitly from Settings.
 
-## Verification status
+## Verification rules
 
-- Windows CI on commit `e40dc12` passed `cargo test -p deck-core`, `npm ci`, `npm run build`, and `cargo check -p scriptdeck`; the latter initially required `frontend/dist` to exist before Tauri macro expansion. Commit `ca60af0` passed all these plus `cargo clippy -p deck-core --all-targets -- -D warnings`.
-- Tauri's build CLI must run from repository root, while npm dependencies live in `frontend/`; root scripts use `npm exec --prefix frontend -- tauri ...`. Starting the CLI from `frontend/` made it fail to find the Tauri project.
-- Windows workflow run `50621672060` on commit `f2b57c7` passed: frontend `npm ci` + production build, four `deck-core` tests, Tauri `cargo check`, Release EXE build (`tauri build --no-bundle`), launch for 8 seconds, portable-folder creation, and core Clippy. This verifies build and basic process startup, not app features or packaging.
-- CI now stages the tested EXE plus README/license notices and SHA256SUMS, then publishes an Actions artifact named `ScriptDeck-win-x64-<commit SHA>` (after a green job). It does not include WebView2 Fixed Runtime and is explicitly a test binary, not the final portable ZIP.
-- No portable ZIP, WebView2 Fixed Version staging, WebdriverIO/E2E interaction, script execution, schedule, persistence-through-UI, or clean-VM acceptance has been implemented/run. The UI is still explicitly demo-only.
-- CI currently generates `Cargo.lock` transiently (and uploads it); it is not committed. Make the lockfile reproducible in source before considering release.
-- The current authoring environment has no local Rust toolchain; use Windows CI as the native compile verifier. Cargo.lock is generated in CI but is not yet committed; this must be fixed for reproducible locked builds before release.
-
-Do not claim the whole app is accepted until the latest workflow is green and the portable Windows acceptance matrix in the plan has been exercised.
+- Do not infer product readiness from EXE compilation or the process smoke test.
+- Record every Windows Actions run against its exact commit SHA and check final conclusion before reporting success.
+- Do not merge to `main` until the full CI job and the Windows service lifecycle/security acceptance tests pass. No PR has been created yet.
