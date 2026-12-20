@@ -31,10 +31,11 @@ async fn run_button(app: AppHandle, state: tauri::State<'_, AppState>, button_id
     let button = deck.buttons.into_iter().find(|b| b.id == button_id).ok_or_else(|| "Кнопка не найдена в сохранённой панели".to_owned())?;
     if !button.enabled { return Err("Кнопка выключена".into()); }
     let root = state.paths.root.clone();
+    let button_name = button.name.clone();
     let manager = app.state::<Arc<RunManager>>().inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || manager.run(&root, &button).map_err(|e| e.to_string()))
         .await.map_err(|e| format!("Ошибка рабочего потока: {e}"))??;
-    record_run(&app.state::<AppState>(), &button.name, &result);
+    record_run(&app.state::<AppState>(), &button_name, &result);
     Ok(result)
 }
 #[tauri::command]
