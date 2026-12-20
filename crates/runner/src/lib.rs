@@ -97,7 +97,7 @@ fn run_windows(root: &Path, button: &ScriptButton, cancel: Arc<AtomicBool>) -> R
             let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
             let executable = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
             let mut c = Command::new(executable);
-            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"]).arg(&script);
+            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
             c
         }
         Shell::Cmd => {

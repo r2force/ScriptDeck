@@ -17,7 +17,7 @@ fn fixture(command: &str, timeout_seconds: u32) -> (tempfile::TempDir, ScriptBut
 fn executes_powershell_and_captures_cyrillic_output() {
     let (root, button) = fixture("Write-Output 'Привет ScriptDeck'", 10);
     let result = RunManager::default().run(root.path(), &button).unwrap();
-    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
     assert!(result.stdout.contains("Привет ScriptDeck"), "stdout: {}", result.stdout);
     assert!(!result.timed_out && !result.cancelled);
 }
