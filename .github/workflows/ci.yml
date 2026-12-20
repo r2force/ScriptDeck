@@ -26,20 +26,32 @@ jobs:
         shell: pwsh
         run: |
           cargo generate-lockfile
+          Write-Host "::notice title=LOCKDEBUG::lock size $((Get-Item Cargo.lock).Length) bytes"
           "LOCK_BOOTSTRAP=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Prepare lock payload
-        if: env.LOCK_BOOTSTRAP == '1'
+      - name: Format Rust sources
         shell: pwsh
         run: |
-          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
-          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'lock.b64'), $b64)
-          Write-Host "lock payload: $($b64.Length) base64 chars"
+          $ErrorActionPreference = 'Continue'
+          cargo fmt --all *> fmt-run.log
+          $fmtExit = $LASTEXITCODE
+          git diff --output=fmt.patch -- '*.rs'
+          $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
+          if ($patch -and $patch.Length -gt 0) {
+            "FMT_PATCH=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "::notice title=FMTDEBUG::patch $($patch.Length) bytes"
+          }
+          if ($fmtExit -ne 0) {
+            Copy-Item fmt-run.log fmt-fail.log
+            "FMT_FAIL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "::notice title=FMTDEBUG::cargo fmt exited $fmtExit"
+          }
+          exit 0
       - name: Emit lock chunks 1-10
         if: env.LOCK_BOOTSTRAP == '1'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 1; $i -le 10; $i++) {
@@ -53,7 +65,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 11; $i -le 20; $i++) {
@@ -67,7 +79,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 21; $i -le 30; $i++) {
@@ -81,7 +93,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 31; $i -le 40; $i++) {
@@ -95,7 +107,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 41; $i -le 50; $i++) {
@@ -109,7 +121,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 51; $i -le 60; $i++) {
@@ -123,7 +135,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 61; $i -le 70; $i++) {
@@ -137,7 +149,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 71; $i -le 80; $i++) {
@@ -146,37 +158,12 @@ jobs:
             $len = [Math]::Min($chunk, $b64.Length - $start)
             Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
           }
-      - name: Format Rust sources
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          cargo fmt --all *> fmt-run.log
-          $fmtExit = $LASTEXITCODE
-          git diff --output=fmt.patch -- '*.rs'
-          $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
-          if ($patch -and $patch.Length -gt 0) {
-            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
-            [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'fmt.b64'), $b64)
-            "FMT_PATCH=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "fmt patch payload: $($b64.Length) base64 chars"
-          }
-          if ($fmtExit -ne 0) {
-            $tail = (Get-Content fmt-run.log -Tail 40) -join ' | '
-            Write-Host "::error title=cargo fmt failed::$tail"
-            exit 1
-          }
-          if (-not ($patch -and $patch.Length -gt 0)) {
-            Write-Host 'Rust sources are rustfmt-clean.'
-            exit 0
-          }
-          Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
-          exit 1
       - name: Emit fmt chunks 1-10
         if: env.FMT_PATCH == '1'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'FMTPATCH.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'fmt.patch')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 1; $i -le 10; $i++) {
@@ -190,7 +177,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'FMTPATCH.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'fmt.patch')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 11; $i -le 20; $i++) {
@@ -204,7 +191,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'FMTPATCH.b64')).Trim()
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'fmt.patch')))
           $chunk = 4000
           $total = [int][Math]::Ceiling($b64.Length / $chunk)
           for ($i = 21; $i -le 30; $i++) {
@@ -213,6 +200,20 @@ jobs:
             $len = [Math]::Min($chunk, $b64.Length - $start)
             Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
           }
+      - name: Enforce formatting
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if ($env:FMT_FAIL -eq '1') {
+            $tail = (Get-Content fmt-fail.log -Tail 40) -join ' | '
+            Write-Host "::error title=cargo fmt failed::$tail"
+            exit 1
+          }
+          if ($env:FMT_PATCH -eq '1') {
+            Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
+            exit 1
+          }
+          Write-Host 'Rust sources are rustfmt-clean.'
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests
         shell: pwsh
