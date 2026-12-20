@@ -21,7 +21,9 @@ impl CronExpression {
     pub fn parse(source: &str) -> Result<Self, CronError> {
         let fields: Vec<&str> = source.split_whitespace().collect();
         if fields.len() != 5 { return Err(CronError::FieldCount); }
-        let expanded = format!("0 {} *", fields.join(" "));
+        let mut normalized = fields.iter().map(|field| (*field).to_owned()).collect::<Vec<_>>();
+        normalized[4] = normalize_weekdays(fields[4]);
+        let expanded = format!("0 {} *", normalized.join(" "));
         let schedule = Schedule::from_str(&expanded).map_err(|e| CronError::Invalid(e.to_string()))?;
         Ok(Self { source: source.to_owned(), schedule })
     }
@@ -35,6 +37,15 @@ impl CronExpression {
     pub fn upcoming(&self, after: DateTime<Local>, count: usize) -> Vec<DateTime<Local>> {
         self.schedule.after(&after).take(count).collect()
     }
+}
+
+// cron crate numbers Sunday as 1; five-field Unix cron uses Sunday as 0 (or 7).
+fn normalize_weekdays(field: &str) -> String {
+    field.split(',').map(|item| {
+        let (range, step) = item.split_once('/').map_or((item, None), |(range, step)| (range, Some(step)));
+        let range = range.split('-').map(|value| value.parse::<u8>().ok().map(|day| if day == 0 || day == 7 { 1 } else { day + 1 }).map_or_else(|| value.to_owned(), |day| day.to_string())).collect::<Vec<_>>().join("-");
+        match step { Some(step) => format!("{range}/{step}"), None => range }
+    }).collect::<Vec<_>>().join(",")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
