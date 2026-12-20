@@ -47,6 +47,12 @@ public partial class MainWindow : Window
 
     private void Log(string message)
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(() => Log(message));
+            return;
+        }
+
         LogBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}\r\n");
         LogBox.ScrollToEnd();
     }

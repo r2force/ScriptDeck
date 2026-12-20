@@ -36,24 +36,9 @@ jobs:
           dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build
           if ($LASTEXITCODE -ne 0) { throw "integration tests failed: $LASTEXITCODE" }
 
-      - name: Publish + package
+      - name: Package and smoke from ZIP
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $out = 'staging/ScriptDeck'
-          foreach ($proj in 'src/Desktop/Desktop.csproj', 'src/Service/Service.csproj', 'src/Admin/Admin.csproj') {
-            dotnet publish $proj -c Release -r win-x64 --self-contained true -o $out
-            if ($LASTEXITCODE -ne 0) { throw "publish failed: $proj ($LASTEXITCODE)" }
-          }
-          $files = Get-ChildItem -Path $out -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
-            Sort-Object Name
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash *$($f.Name)"
-          }
-          Set-Content -Path (Join-Path $out 'SHA256SUMS.txt') -Value $lines -Encoding ascii
-          Compress-Archive -Path (Join-Path $out '*') -DestinationPath 'ScriptDeck-win-x64.zip' -Force
+        run: ./build/Pack.ps1 -Smoke
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0

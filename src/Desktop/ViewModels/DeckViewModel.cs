@@ -33,7 +33,7 @@ public sealed class DeckViewModel : ObservableObject
         {
             toast(
                 "Файл настроек повреждён и не был перезаписан. " +
-                "Открыта пустая панель; исходный файл сохранён как deck.json.corrupt-*.");
+                "Открыта пустая панель; исходный файл пока не изменён.");
         }
 
         _columns = _doc.Columns;
@@ -46,6 +46,7 @@ public sealed class DeckViewModel : ObservableObject
                 ? "Режим настройки: запуск отключён, можно переставлять и редактировать кнопки"
                 : "Режим запуска включён");
         });
+        RebuildCells();
     }
 
     public DeckDocument Document => _doc;

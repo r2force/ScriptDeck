@@ -61,6 +61,13 @@ public sealed class MainViewModel : ObservableObject
 
     public MainViewModel(IDialogService dialogs)
     {
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.8) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            Toast = null;
+        };
+
         Journal = new JournalViewModel();
         Deck = new DeckViewModel(dialogs, Journal, ShowToast);
         Schedule = new ScheduleViewModel(Deck, dialogs, ShowToast);
@@ -87,13 +94,6 @@ public sealed class MainViewModel : ObservableObject
             if (item is not null)
                 CurrentPage = item.Page;
         });
-
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.8) };
-        _toastTimer.Tick += (_, _) =>
-        {
-            _toastTimer.Stop();
-            Toast = null;
-        };
     }
 
     public DeckViewModel Deck { get; }

@@ -66,6 +66,8 @@ public partial class KeyEditorWindow : Window
             .ToList();
         TriggerBox.DisplayMemberPath = nameof(TriggerChoice.Title);
         TriggerBox.SelectedValuePath = nameof(TriggerChoice.Value);
+        if (!string.IsNullOrWhiteSpace(_draft.Cron))
+            CronBox.Text = _draft.Cron;
         TriggerBox.SelectedValue = presetTrigger != TriggerKind.Manual ? presetTrigger : button.Trigger;
         _suppressTriggerEvent = false;
 

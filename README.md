@@ -37,7 +37,7 @@
 
 1. Откройте вкладку **Actions → CI** выбранного коммита.
 2. Скачайте артефакт `ScriptDeck-win-x64-<короткий sha>` (ZIP, self-contained, win-x64).
-3. Распакуйте в любую папку и запустите `ScriptDeck.exe`.
+3. Распакуйте в любую папку и запустите `ScriptDeck/Desktop/ScriptDeck.exe`.
    Рядом лежат `ScriptDeck.Service.exe`, `ScriptDeck.Admin.exe` и `SHA256SUMS.txt`
    (проверка целостности: `Get-FileHash -Algorithm SHA256`).
 
@@ -57,9 +57,7 @@ dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release
 Самодостаточный релиз:
 
 ```powershell
-dotnet publish src/Desktop/Desktop.csproj  -c Release -r win-x64 --self-contained true -o staging/ScriptDeck
-dotnet publish src/Service/Service.csproj  -c Release -r win-x64 --self-contained true -o staging/ScriptDeck
-dotnet publish src/Admin/Admin.csproj      -c Release -r win-x64 --self-contained true -o staging/ScriptDeck
+./build/Pack.ps1 -Smoke
 ```
 
 Тег `v*` запускает workflow `release.yml` и прикрепляет `ScriptDeck-win-x64.zip`
