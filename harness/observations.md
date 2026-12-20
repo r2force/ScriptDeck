@@ -5,6 +5,7 @@
 - The repository was advanced on `main` to include `plan/rust/public/ScriptDeck-plan.md` and `plan/rust` UI reference/mock. The mock contains demo-only state in browser localStorage and explicitly does not run commands or schedules. Do not call it a finished app.
 - Replaced the C# project tree with a Rust workspace scaffold: `deck-core` models/validation/portable JSON persistence and a Tauri command shell. This is an incomplete migration, not release-ready.
 - `cargo`/`rustc` are not available in the current authoring environment. Never claim cargo checks passed unless run in CI/Windows.
+- Windows Tauri builds require `src-tauri/icons/icon.ico` even when installer bundling is disabled because `tauri-build` generates a Windows resource file. The first app compile check exposed this; a small project icon is now included.
 - CI's `cargo generate-lockfile` must be invoked without `--workspace`; Cargo does not accept that option for this subcommand. Initial Windows CI caught this command error; verify the subsequent run through Actions before trusting the toolchain/test setup.
 - Remaining blockers: connect React state to Tauri IPC; actual process execution, cancellation/job object, cron scheduler, SQLite history, safe image import, tray lifecycle, WebView2 fixed runtime inclusion/portable ZIP, Windows acceptance, and release workflow. Frontend mock currently remains demonstrative.
 
