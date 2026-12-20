@@ -174,7 +174,7 @@ public sealed class SchedulerHost : IDisposable
                 _nextCron[button.Id] = (cached.Expression, cached.Version, cached.Zone, after);
                 _state?.SetScheduleState(button.Id, null, after?.UtcDateTime, button.DefinitionVersion);
 
-                if (now - occurrence < TickInterval + TickInterval)
+                if (OccurrencePolicy.ShouldDispatch(occurrence, now, TickInterval + TickInterval))
                     Enqueue(button, RunSource.Cron, occurrence.UtcDateTime.ToString("O"));
                 else
                     ServiceLogger.Info($"Пропущено просроченное расписание: {button.Label}");
@@ -223,6 +223,8 @@ public sealed class SchedulerHost : IDisposable
                     catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
                         ServiceLogger.Error("Не удалось обработать задание", ex);
+                        try { _state?.MarkReservation(item.ReservationKey, "error"); }
+                        catch (Exception stateError) { ServiceLogger.Error("Не удалось обновить резерв", stateError); }
                     }
                 }
             }
