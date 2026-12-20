@@ -55,7 +55,7 @@ public partial class MainWindow : Window
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.Invoke(() => Log(message));
+            _ = Dispatcher.BeginInvoke(new Action(() => Log(message)));
             return;
         }
 

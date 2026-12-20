@@ -50,6 +50,9 @@ public static partial class ScriptRunner
             Source = source,
         };
 
+        if (cancellationToken.IsCancellationRequested)
+            return Finish(RunStatus.Cancelled, null, null, string.Empty, false);
+
         if (string.IsNullOrWhiteSpace(button.Script))
             return Finish(RunStatus.Error, null, "Пустой скрипт.", string.Empty, false);
 
@@ -89,7 +92,7 @@ public static partial class ScriptRunner
             gate = new Semaphore(1, 1, $"Local\\ScriptDeck.Run.{button.Id}");
             acquired = gate.WaitOne(TimeSpan.Zero);
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
         {
             gate?.Dispose();
             return Finish(RunStatus.Error, null, "Не удалось получить блокировку запуска.", string.Empty, false);
@@ -210,6 +213,9 @@ public static partial class ScriptRunner
             psi.Environment.Remove("PSModulePath");
 
             var timeoutSeconds = button.TimeoutSeconds >= 1 ? button.TimeoutSeconds : 300;
+
+            if (cancellationToken.IsCancellationRequested)
+                return finish(RunStatus.Cancelled, null, null, string.Empty, false);
 
             using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
             using var job = JobObject.TryCreate();

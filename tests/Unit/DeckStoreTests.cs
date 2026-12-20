@@ -11,6 +11,22 @@ public class DeckStoreTests : IDisposable
     private string DeckPath => Path.Combine(_dir, "deck.json");
 
     [Fact]
+    public void LockedFileIsNotTreatedAsCorruptedOrOverwritten()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var store = new DeckStore(DeckPath);
+        store.Save(new DeckDocument());
+        var original = File.ReadAllText(DeckPath);
+        using (File.Open(DeckPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Equal(DeckLoadStatus.Unavailable, store.Load().Status);
+            Assert.Throws<InvalidOperationException>(() => store.Save(SampleDeck.Create()));
+        }
+        Assert.Equal(original, File.ReadAllText(DeckPath));
+    }
+
+    [Fact]
     public void FutureVersionPreservesUnknownFieldsAndRefusesWrites()
     {
         Directory.CreateDirectory(_dir);
