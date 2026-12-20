@@ -2,14 +2,14 @@ import {useEffect,useRef,useState,type CSSProperties} from 'react'
 import {LayoutGrid,CalendarDays,History,Settings2,Terminal,DatabaseBackup,BrushCleaning,Globe,FolderSync,Server,HardDrive,CodeXml,Play,Plus,Ellipsis,ArrowRight,Check,X,Clock3,Hand,CalendarClock,ChevronRight,SlidersHorizontal,Trash2,GripVertical,Pause,Square,Menu,Monitor,RotateCcw,TriangleAlert} from 'lucide-react'
 import './deck.css'
 import { invoke } from '@tauri-apps/api/core'
+import exampleButtons from './button-examples.json'
 import { open } from '@tauri-apps/plugin-dialog'
 const nativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 const pages=['Панель','Расписание','Журнал','Настройки']
 const symbols=[LayoutGrid,CalendarDays,History,Settings2]
 const icons=[DatabaseBackup,BrushCleaning,Globe,FolderSync,Server,HardDrive,CodeXml,Terminal]
 const colors=['#a98aff','#52dbbc','#63b7ff','#ffac61','#ff818a','#59d3f1','#ee90de','#ffcf54']
-const names=['Резервная копия','Очистка Temp','Проверка сети','Синхронизация','Перезапуск сервера','Место на диске','Сборка проекта']
-const initial=names.map((name,id)=>({name,id,icon:id,color:id,shell:[2,6].includes(id)?'cmd':'PowerShell',command:['.\\scripts\\backup.ps1','.\\scripts\\clean.ps1','ipconfig','.\\scripts\\sync.ps1','.\\scripts\\restart.ps1','Get-PSDrive','npm run build'][id],cron:['0 20 * * *','0 9 * * 1','','*/30 * * *','','',''][id],active:true,timeout:300,dir:'.',ask:id===4}))
+const initial=exampleButtons.map((button,id)=>({...button,id}))
 type Item=typeof initial[number] & {nativeId?:string}
 const history=[0,2,3,1,5,6].map((n,i)=>({item:initial[n],time:['14:32:08','14:25:41','14:00:00','13:56:20','12:11:02','11:45:09'][i],auto:i===2,result:i===2?'Ошибка':'Успешно',duration:['12,4','0,8','3,2','1,6','0,4','5,9'][i]}))
 type Log=typeof history[number]

@@ -1,42 +1,35 @@
 # ScriptDeck
 
-Portable Windows x64 script dashboard — Rust + Tauri 2 + React. The product plan and UI reference are in [`plan/rust/public/ScriptDeck-plan.md`](plan/rust/public/ScriptDeck-plan.md) and [`plan/rust/`](plan/rust/).
+ScriptDeck — панель для запуска сохранённых команд и скриптов в Windows PowerShell или `cmd`. Приложение открывает кнопки для ручного запуска, позволяет задать рабочую папку, тайм-аут и расписание cron.
 
-> **Migration in progress.** The native UI now connects to portable JSON settings, manual PowerShell/cmd execution, cancellation, timeout handling and cron previews. Cron execution exists only in the opt-in Windows service, whose installation requires explicit UAC approval and is separate from ordinary portable launch. Durable SQLite history, complete UI/E2E acceptance, fixed WebView2 packaging and clean-machine validation remain incomplete. Do not use this repository build to run production scripts.
+> **Текущий статус:** приложение находится в разработке. Планировщик и портативная поставка ещё экспериментальны; не используйте эту сборку для критичных или производственных задач. Ручные команды выполняются с правами текущего пользователя. Не добавляйте и не запускайте незнакомые скрипты.
 
-## Intended portable layout
+## Первый запуск
 
-Extract the eventual `ScriptDeck-win-x64.zip` to a user-writable folder and run `ScriptDeck.exe` as a standard user. Application-owned configuration, images, scripts, logs, SQLite and WebView2 profile must remain beside the executable. The Tauri shell creates `config`, `data`, `images`, `scripts`, `log` and `tmp` beside the executable and fails on write denial. The normal launch remains unprivileged and does not register system components. Windows users may explicitly install the optional background scheduler from Settings; that action requests administrator approval, registers a Windows service, and leaves data in the chosen application folder. Uninstalling the service also requires approval. The service runs under its own low-privilege virtual account. The WebView2 profile has not yet been proven portable; the overall data-location requirements are not fully met.
+1. Распакуйте проверенную сборку в папку, доступную для записи, и запустите `ScriptDeck.exe`.
+2. На панели нажмите **Новая кнопка** (или **Добавить кнопку**).
+3. Укажите название, интерпретатор (**PowerShell** либо **cmd**) и команду. Команда запускается выбранным интерпретатором; относительные пути считаются от рабочей папки.
+4. При необходимости задайте рабочую папку через **Обзор…**, время ожидания и включите **Подтверждать запуск**.
+5. Чтобы задать расписание, введите пятичастное cron-выражение в поле **Расписание (cron)**, например `0 20 * * *` (ежедневно в 20:00). Пустое поле означает запуск только вручную. Сохраните кнопку.
+6. Нажмите кнопку на панели для запуска. Во время выполнения доступна отмена; результат отображается в окне запуска и журнале.
 
-Ordinary launch remains portable: no automatic installer, UAC prompt or service registration. By default schedules are stored but do not execute. From Settings, a user may explicitly request installation of the scheduler service; Windows then prompts for administrator approval. Cron jobs execute only while that Windows service is running, not in the UI process. The service runs as the low-privilege `NT SERVICE\ScriptDeck` virtual account, reads the deck from the app folder, and starts with Windows. Removing it is also an explicit elevated action. The service path currently has CI compile/smoke coverage but has not yet passed manual install/uninstall and clean-VM security acceptance; treat it as experimental. Windows PowerShell 5.1 and cmd are system dependencies. WebView2 Fixed Version bundling and clean-machine support are pending; no offline launch claim is made yet.
+## Панель и расписания
 
-## Получение проверенной CI-сборки
+Кнопка **Настроить** включает редактирование и перетаскивание кнопок; там же можно выбрать число столбцов. Откройте раздел **Расписание**, чтобы увидеть сохранённые выражения и ближайшие срабатывания, а также включить/приостановить расписание.
 
-После успешного GitHub Actions прогона откройте **Actions → CI → нужный запуск → Artifacts** и скачайте `ScriptDeck-win-x64-<commit SHA>`. Внутри лежат `ScriptDeck.exe`, README, лицензии и `SHA256SUMS.txt`. Это тестовый EXE без установщика и без вложенного WebView2 Fixed Runtime; для запуска требуется совместимая установленная среда WebView2. Это ещё не portable ZIP из плана.
+Cron-задачи не выполняются обычным окном приложения. Для фонового расписания требуется отдельно установить и запустить службу планировщика из **Настройки**; Windows запросит подтверждение с правами администратора. Пока служба не работает, расписания только сохраняются. Служба и её запуск экспериментальны.
 
-## Development
+В разделе **Журнал** отображаются предыдущие запуски. Данные приложения сохраняются рядом с исполняемым файлом; не размещайте папку в каталоге, доступном на запись посторонним.
 
-Requirements: stable Rust (rustfmt and clippy), Node.js as specified by the frontend lockfile, and on Windows the Tauri prerequisites plus WebView2 runtime.
+## Безопасность и ограничения
 
-```sh
-cargo generate-lockfile       # required while Cargo.lock is not committed
-cargo fmt --all
-cargo test -p deck-core -p deck-runner -p deck-scheduler --locked
-cd frontend
-npm ci
-npm run build
-cd ..
-cargo check -p scriptdeck --locked
-cargo clippy -p deck-core -p deck-runner -p deck-scheduler --all-targets --locked -- -D warnings
-npm run tauri:build           # Windows: builds the native EXE (no installer)
-```
+- Команды PowerShell и cmd не изолированы и могут изменять любые данные, доступные соответствующей учётной записи.
+- Не запускайте импортированные или непроверенные команды автоматически.
+- WebView2 должен быть доступен в системе; включение его фиксированной версии в архив и проверка на чистой Windows-машине пока не завершены.
+- Портативная ZIP-сборка, чистая Windows-приёмка и полноценная проверка UI/E2E ещё не готовы.
 
-Windows-native build and package acceptance are not available in every environment. See [`AGENTS.md`](AGENTS.md), [`harness/README.md`](harness/README.md), and [`harness/observations.md`](harness/observations.md) for verified status and gaps.
+## Примеры
 
-## Security
+Встроенные демонстрационные команды можно восстановить кнопкой **Восстановить примеры** в настройках. До запуска проверьте содержимое команд и пути к скриптам в редакторе.
 
-Manual scripts execute with the current user's permissions; service-scheduled scripts execute under the restricted virtual service account and are not sandboxed. Never execute imported or unreviewed scripts automatically. The optional service requires its data folder to remain at the registered path and accessible to the service account.
-
-## License
-
-MIT. See [`LICENSE`](LICENSE). Dependency notices are tracked in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md); Rust dependency notices must be generated before distribution.
+MIT License. См. [LICENSE](LICENSE) и [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

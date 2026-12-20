@@ -151,7 +151,7 @@ fn write_script(path: &Path, button: &ScriptButton) -> Result<(), String> {
     match button.shell {
         Shell::Powershell => {
             file.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
-            file.write_all(b"$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\r\n").map_err(|e| e.to_string())?;
+            file.write_all(b"$ErrorActionPreference = 'Stop'\r\n$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\r\n").map_err(|e| e.to_string())?;
         }
         Shell::Cmd => { file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n").map_err(|e| e.to_string())?; }
     }
