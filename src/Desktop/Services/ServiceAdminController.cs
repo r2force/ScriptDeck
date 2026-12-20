@@ -47,14 +47,15 @@ public static class ServiceAdminController
 
     /// <summary>Prefer the Admin next to this Desktop (matching package version), then the
     /// installed copy in Program Files.</summary>
-    public static string? FindAdminExe()
-    {
-        var sibling = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Admin", "ScriptDeck.Admin.exe"));
-        if (File.Exists(sibling))
-            return sibling;
+    public static string PackageRoot => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
 
+    public static string? FindAdminExe(bool fromPackage = false)
+    {
         var installed = Path.Combine(DataPaths.InstalledAdminDir, "ScriptDeck.Admin.exe");
-        return File.Exists(installed) ? installed : null;
+        if (!fromPackage && File.Exists(installed))
+            return installed;
+        var sibling = Path.Combine(PackageRoot, "Admin", "ScriptDeck.Admin.exe");
+        return File.Exists(sibling) ? sibling : null;
     }
 
     /// <summary>Launch elevated Admin with the given arguments; returns its exit code
@@ -63,9 +64,10 @@ public static class ServiceAdminController
 
     public static async Task<int> RunAdminAsync(string arguments)
     {
-        if (arguments is "install" or "update")
-            PackageValidator.Verify(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..")));
-        var exe = FindAdminExe()
+        var fromPackage = arguments is "install" or "update";
+        if (fromPackage)
+            PackageValidator.Verify(PackageRoot);
+        var exe = FindAdminExe(fromPackage)
             ?? throw new InvalidOperationException(
                 "ScriptDeck.Admin.exe не найден. Распакуйте пакет целиком (Desktop, Service, Admin рядом).");
 

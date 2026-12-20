@@ -26,9 +26,13 @@ try {
             [IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp.FullName)
             $extracted = Join-Path $temp.FullName 'ScriptDeck'
             foreach ($path in 'Service/ScriptDeck.Service.exe', 'Desktop/ScriptDeck.exe') {
-                $process = Start-Process -FilePath (Join-Path $extracted $path) -ArgumentList '--smoke' -PassThru
+                $stderr = Join-Path $temp.FullName 'smoke.stderr'
+                $process = Start-Process -FilePath (Join-Path $extracted $path) -ArgumentList '--smoke' -RedirectStandardError $stderr -PassThru
                 if (!$process.WaitForExit(60000)) { $process.Kill(); $process.WaitForExit(); throw "Smoke timed out: $path" }
-                if ($process.ExitCode -ne 0) { throw "Smoke failed: $path ($($process.ExitCode))" }
+                if ($process.ExitCode -ne 0) {
+                    Get-Content $stderr | ForEach-Object { Write-Host "::error::$_" }
+                    throw "Smoke failed: $path ($($process.ExitCode))"
+                }
             }
             if (!(Test-Path (Join-Path $extracted 'Admin/ScriptDeck.Admin.exe') -PathType Leaf)) { throw 'Admin missing from ZIP' }
         } finally { $temp.Delete($true) }

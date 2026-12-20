@@ -45,6 +45,7 @@ public partial class App : Application
         LogCrash(e.Exception);
         if (_smokeMode)
         {
+            e.Handled = true;
             Shutdown(1);
             return;
         }

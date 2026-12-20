@@ -27,14 +27,16 @@ public sealed class ServiceViewModel : ObservableObject
     private bool _busy;
     private bool _schedulerReady;
     private bool _refreshing;
+    private bool _packageReady;
+    private string _packageLocationText = "Проверка распакованного комплекта…";
 
     public ServiceViewModel(Action<string> toast)
     {
         _toast = toast;
 
-        RefreshCommand = new RelayCommand(Refresh);
-        InstallCommand = new RelayCommand(() => RunOp("install"), () => !_busy && State == ServiceDisplayState.NotInstalled);
-        UpdateCommand = new RelayCommand(() => RunOp("update"), () => !_busy && State is (ServiceDisplayState.Running or ServiceDisplayState.Stopped));
+        RefreshCommand = new RelayCommand(() => { Refresh(); _ = VerifyPackageAsync(); });
+        InstallCommand = new RelayCommand(() => RunOp("install"), () => !_busy && _packageReady && State == ServiceDisplayState.NotInstalled);
+        UpdateCommand = new RelayCommand(() => RunOp("update"), () => !_busy && _packageReady && State is (ServiceDisplayState.Running or ServiceDisplayState.Stopped));
         StartCommand = new RelayCommand(() => RunOp("start"), () => !_busy && State == ServiceDisplayState.Stopped);
         StopCommand = new RelayCommand(() => RunOp("stop"), () => !_busy && State == ServiceDisplayState.Running);
         UninstallCommand = new RelayCommand(() => RunOp("uninstall"), () => !_busy && State is (ServiceDisplayState.Running or ServiceDisplayState.Stopped));
@@ -44,6 +46,7 @@ public sealed class ServiceViewModel : ObservableObject
         _timer.Start();
 
         Refresh();
+        _ = VerifyPackageAsync();
     }
 
     public IRelayCommand RefreshCommand { get; }
@@ -101,9 +104,30 @@ public sealed class ServiceViewModel : ObservableObject
 
     public string DataPathText => DataPaths.ProgramRoot;
 
-    public string PackageLocationText => ServiceAdminController.IsInstalledLocation()
-        ? "Admin запущен из Program Files (для установки/обновления нужен пакет)"
-        : "Admin запущен из распакованного пакета";
+    public string PackageLocationText
+    {
+        get => _packageLocationText;
+        private set => SetProperty(ref _packageLocationText, value);
+    }
+
+    private async Task VerifyPackageAsync()
+    {
+        var result = await Task.Run(() =>
+        {
+            try
+            {
+                var count = PackageValidator.Verify(ServiceAdminController.PackageRoot);
+                return (Ready: true, Message: $"Комплект проверен: {count} файлов. Контрольные суммы не удостоверяют издателя.");
+            }
+            catch (Exception ex)
+            {
+                return (Ready: false, Message: $"Установка и обновление недоступны: {ex.Message}");
+            }
+        });
+        _packageReady = result.Ready;
+        PackageLocationText = result.Message;
+        RaiseAll();
+    }
 
     public bool Busy
     {

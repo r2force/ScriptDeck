@@ -10,3 +10,5 @@ staging/
 *.bak
 *.corrupt-*
 .DS_Store
+
+/ScriptDeck-win-x64.zip
