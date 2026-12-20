@@ -91,7 +91,7 @@ pub fn save_deck(path: &Path, deck: &Deck) -> Result<(), String> {
 #[cfg(test)] mod tests {
     use super::*;
     #[test] fn empty_deck_is_valid_and_versioned() { let d=Deck::default(); assert_eq!(d.version, SCHEMA_VERSION); assert!(d.validate().is_ok()); }
-    #[test] fn rejects_invalid_grid() { let mut d=Deck::default(); d.columns=0; assert!(d.validate().is_err()); }
+    #[test] fn rejects_invalid_grid() { let d=Deck { columns: 0, ..Deck::default() }; assert!(d.validate().is_err()); }
     #[test] fn round_trip_persists_and_creates_backup() { let dir=tempfile::tempdir().unwrap(); let path=dir.path().join("deck.json"); let d=Deck::default(); save_deck(&path,&d).unwrap(); assert_eq!(load_deck(&path).unwrap(),d); save_deck(&path,&d).unwrap(); assert!(path.with_extension("json.bak").exists()); }
     #[test] fn broken_json_is_preserved() { let dir=tempfile::tempdir().unwrap(); let path=dir.path().join("deck.json"); fs::write(&path,b"{").unwrap(); assert!(load_deck(&path).is_err()); assert_eq!(fs::read(path).unwrap(),b"{"); assert_eq!(fs::read_dir(dir.path()).unwrap().count(),2); }
 }
