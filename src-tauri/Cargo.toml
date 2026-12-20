@@ -10,6 +10,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 deck-core = { path = "../crates/deck-core" }
+deck-history = { path = "../crates/history" }
 deck-runner = { path = "../crates/runner" }
 deck-scheduler = { path = "../crates/scheduler" }
 chrono = { version = "0.4", features = ["serde"] }
@@ -21,6 +22,9 @@ uuid = { version = "1", features = ["serde", "v4"] }
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
 windows-sys = { version = "0.59", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [[bin]]
 name = "ScriptDeck"

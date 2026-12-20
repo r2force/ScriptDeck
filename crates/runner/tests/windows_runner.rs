@@ -48,3 +48,45 @@ fn cancellation_is_observed_and_duplicate_run_is_rejected() {
     assert!(manager.cancel(id));
     assert!(handle.join().unwrap().cancelled);
 }
+
+// R4: the direct parent exits immediately while a descendant keeps the
+// output pipe open for several seconds. The run must return within the
+// timeout plus the documented read grace (the pipe would otherwise wait
+// for the descendant), and the Job Object must have terminated the
+// descendant, so its delayed side effect never happens.
+#[test]
+fn descendant_holding_the_pipe_cannot_outlive_the_run() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    let command = "start \"\" /b cmd /c \"ping -n 5 127.0.0.1 >nul & echo leaked> leaked.txt\"";
+    let button = ScriptButton {
+        id: Uuid::new_v4(),
+        name: "Pipe holder".into(),
+        icon: 0,
+        color: 0,
+        shell: Shell::Cmd,
+        command: command.into(),
+        working_dir: ".".into(),
+        timeout_seconds: 10,
+        confirm: false,
+        cron: None,
+        enabled: true,
+    };
+    let started = Instant::now();
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(!result.timed_out && !result.cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "run must finish within timeout plus read grace, took {:?}",
+        started.elapsed()
+    );
+    // The descendant would write this file ~4s after the parent exited.
+    thread::sleep(Duration::from_secs(5));
+    assert!(
+        !root.path().join("leaked.txt").exists(),
+        "the job object must terminate descendants that outlive the parent"
+    );
+}

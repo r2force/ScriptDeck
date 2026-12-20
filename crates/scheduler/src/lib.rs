@@ -1,3 +1,5 @@
+pub mod dispatch;
+
 use chrono::{DateTime, Local};
 use cron::Schedule;
 use serde::{Deserialize, Serialize};

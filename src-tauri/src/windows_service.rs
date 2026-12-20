@@ -1,33 +1,41 @@
+//! Windows service integration: SCM adapter, elevated helper and the
+//! scheduler loop.
+//!
+//! The loop keeps polling the clock while runs are active (dispatch is
+//! non-blocking, see `deck_scheduler::dispatch`), and STOP reports
+//! StopPending, cancels active runs and waits a bounded time before
+//! Stopped. Status goes through the typed adapter in `service_ops`, so
+//! a failed query is never reported as an absent service.
+
+use crate::service_ops::{self, InstallLayout, Status, Tool, ToolOutput, Waits, SERVICE_NAME};
 use deck_core::load_deck;
 use deck_runner::RunManager;
-use deck_scheduler::{ScheduledButton, Scheduler};
+use deck_scheduler::dispatch::{Dispatcher, StartedRun};
+use deck_scheduler::ScheduledButton;
+use deck_scheduler::Scheduler;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
-    sync::{atomic::{AtomicBool, Ordering}, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::Duration,
 };
 use windows_service::{
     define_windows_service,
-    service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType},
+    service::{
+        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState as ScmState,
+        ServiceStatus, ServiceType,
+    },
     service_control_handler::{self, ServiceControlHandlerResult},
     service_dispatcher,
 };
 
-pub const SERVICE_NAME: &str = "ScriptDeck";
-const DISPLAY_NAME: &str = "ScriptDeck Scheduler";
-const VIRTUAL_ACCOUNT: &str = r"NT SERVICE\ScriptDeck";
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Status { pub installed: bool, pub running: bool }
-
-#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-#[cfg(windows)]
 fn hidden_command(program: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut command = Command::new(program);
@@ -35,19 +43,28 @@ fn hidden_command(program: &str) -> Command {
     command
 }
 
-#[cfg(not(windows))]
-fn hidden_command(program: &str) -> Command { Command::new(program) }
+/// Real command runner for the lifecycle operations.
+pub struct RealTool;
+
+impl Tool for RealTool {
+    fn run(&self, program: &str, args: &[String]) -> Result<ToolOutput, String> {
+        let output = hidden_command(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("Не удалось запустить {program}: {e}"))?;
+        Ok(ToolOutput {
+            success: output.status.success(),
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
 
 pub fn status() -> Status {
-    // service_status is polled every two seconds; never let sc.exe flash a console window.
-    let output = hidden_command("sc.exe").args(["query", SERVICE_NAME]).output();
-    match output {
-        Ok(output) if output.status.success() => {
-            let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-            Status { installed: true, running: text.contains("running") || text.contains("\n\t\tstate\t\t: 4") }
-        }
-        _ => Status { installed: false, running: false },
-    }
+    // service_status is polled every two seconds; never let sc.exe
+    // flash a console window.
+    service_ops::status_with(&RealTool)
 }
 
 pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {
@@ -59,197 +76,292 @@ pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {
     let op = if install { "--install-service" } else { "--uninstall-service" };
     let params = format!("{op} --root \"{}\"", root.display());
     let params_w: Vec<u16> = params.encode_utf16().chain(Some(0)).collect();
-    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), exe_w.as_ptr(), params_w.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
-    if (result as isize) <= 32 { return Err("Запрос прав администратора отменён или не удалось запустить установщик службы".into()); }
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            exe_w.as_ptr(),
+            params_w.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result as isize) <= 32 {
+        return Err(
+            "Запрос прав администратора отменён или не удалось запустить установщик службы".into(),
+        );
+    }
     Ok(())
 }
 
+/// Runs in the elevated helper process (`--install-service` /
+/// `--uninstall-service`).
 pub fn elevated_action(should_install: bool, root: &Path) -> Result<(), String> {
-    if should_install { install(root) } else { uninstall(root) }
+    let layout = InstallLayout::program_files()?;
+    let source = std::env::current_exe().map_err(|e| e.to_string())?;
+    if should_install {
+        service_ops::install(&RealTool, root, &source, &layout, Waits::default())
+    } else {
+        service_ops::uninstall(&RealTool, root, &layout, Waits::default())
+    }
 }
 
 pub fn report_elevated_result(result: &Result<(), String>) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    };
     let (title, message, icon) = match result {
-        Ok(()) => ("ScriptDeck", "Операция со службой завершена успешно".to_owned(), MB_ICONINFORMATION),
-        Err(error) => ("ScriptDeck — ошибка службы", error.clone(), MB_ICONERROR),
+        Ok(()) => (
+            "ScriptDeck",
+            "Операция со службой завершена успешно".to_owned(),
+            MB_ICONINFORMATION,
+        ),
+        Err(error) => (
+            "ScriptDeck — ошибка службы",
+            error.clone(),
+            MB_ICONERROR,
+        ),
     };
     let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    unsafe { MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(), MB_OK | icon); }
-}
-
-fn install(root: &Path) -> Result<(), String> {
-    if status().installed { return Err("Служба ScriptDeck уже зарегистрирована".into()); }
-    let root = root.canonicalize().map_err(|e| format!("Не удалось разрешить каталог данных: {e}"))?;
-    for dir in ["config", "data", "tmp", "log", "scripts"] {
-        std::fs::create_dir_all(root.join(dir)).map_err(|e| format!("Не удалось создать {dir}: {e}"))?;
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | icon,
+        );
     }
-    let source = std::env::current_exe().map_err(|e| e.to_string())?;
-    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from).ok_or("Не удалось определить Program Files")?;
-    let install_dir = program_files.join("ScriptDeck");
-    std::fs::create_dir_all(&install_dir).map_err(|e| format!("Не удалось подготовить каталог службы: {e}"))?;
-    let service_exe = install_dir.join("ScriptDeckService.exe");
-    if service_exe.exists() { return Err("Файл службы уже существует; проверьте предыдущую установку в Program Files\\ScriptDeck".into()); }
-    std::fs::copy(&source, &service_exe).map_err(|e| format!("Не удалось установить исполняемый файл службы: {e}"))?;
-
-    let command = format!("\"{}\" --service --root \"{}\"", service_exe.display(), root.display());
-    if let Err(error) = run_tool("sc.exe", &[
-        "create".into(), SERVICE_NAME.into(), "binPath=".into(), command.into(),
-        "start=".into(), "auto".into(), "obj=".into(), VIRTUAL_ACCOUNT.into(),
-        "DisplayName=".into(), DISPLAY_NAME.into(),
-    ]) {
-        remove_service_binary(&service_exe, &install_dir);
-        return Err(error);
-    }
-    if let Err(error) = grant_service_acl(&root) {
-        let _ = run_tool("sc.exe", &["delete".into(), SERVICE_NAME.into()]);
-        revoke_service_acl(&root);
-        remove_service_binary(&service_exe, &install_dir);
-        return Err(format!("Не удалось выдать службе доступ к папкам: {error}"));
-    }
-    let _ = run_tool("sc.exe", &["description".into(), SERVICE_NAME.into(), "ScriptDeck cron job runner".into()]);
-    if let Err(error) = run_tool("sc.exe", &["start".into(), SERVICE_NAME.into()]) {
-        let _ = run_tool("sc.exe", &["stop".into(), SERVICE_NAME.into()]);
-        let _ = run_tool("sc.exe", &["delete".into(), SERVICE_NAME.into()]);
-        revoke_service_acl(&root);
-        remove_service_binary(&service_exe, &install_dir);
-        return Err(format!("Служба зарегистрирована, но не запустилась: {error}"));
-    }
-    Ok(())
-}
-
-fn grant_service_acl(root: &Path) -> Result<(), String> {
-    run_tool("icacls.exe", &[root.as_os_str().to_os_string(), "/grant".into(), format!("{VIRTUAL_ACCOUNT}:(OI)(CI)RX").into(), "/T".into(), "/C".into()])?;
-    for dir in ["data", "tmp", "log"] {
-        run_tool("icacls.exe", &[root.join(dir).as_os_str().to_os_string(), "/grant".into(), format!("{VIRTUAL_ACCOUNT}:(OI)(CI)M").into(), "/T".into(), "/C".into()])?;
-    }
-    Ok(())
-}
-
-fn revoke_service_acl(root: &Path) {
-    let _ = run_tool("icacls.exe", &[root.as_os_str().to_os_string(), "/remove".into(), VIRTUAL_ACCOUNT.into(), "/T".into(), "/C".into()]);
-}
-
-fn remove_service_binary(service_exe: &Path, install_dir: &Path) {
-    let _ = std::fs::remove_file(service_exe);
-    let _ = std::fs::remove_dir(install_dir);
-}
-
-fn uninstall(root: &Path) -> Result<(), String> {
-    if !status().installed { return Ok(()); }
-    let _ = run_tool("sc.exe", &["stop".into(), SERVICE_NAME.into()]);
-    for _ in 0..30 {
-        if !status().running { break; }
-        thread::sleep(Duration::from_millis(500));
-    }
-    run_tool("sc.exe", &["delete".into(), SERVICE_NAME.into()])?;
-    for _ in 0..20 {
-        if !status().installed { break; }
-        thread::sleep(Duration::from_millis(250));
-    }
-    if status().installed { return Err("Служба помечена на удаление Windows; закройте консоль служб и повторите проверку".into()); }
-    if let Ok(root) = root.canonicalize() { revoke_service_acl(&root); }
-    if let Some(program_files) = std::env::var_os("ProgramFiles") {
-        let dir = PathBuf::from(program_files).join("ScriptDeck");
-        remove_service_binary(&dir.join("ScriptDeckService.exe"), &dir);
-    }
-    Ok(())
-}
-
-fn run_tool(program: &str, args: &[OsString]) -> Result<(), String> {
-    let output = Command::new(program).args(args).output().map_err(|e| format!("Не удалось запустить {program}: {e}"))?;
-    if output.status.success() { return Ok(()); }
-    let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    let message = if message.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { message };
-    Err(format!("{program}: {}", if message.is_empty() { format!("код {}", output.status) } else { message }))
 }
 
 pub fn run_service() -> Result<(), String> {
-    service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| format!("Не удалось подключить службу к SCM: {e}"))
+    service_dispatcher::start(SERVICE_NAME, ffi_service_main)
+        .map_err(|e| format!("Не удалось подключить службу к SCM: {e}"))
 }
 
 define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(_arguments: Vec<OsString>) {
-    if let Err(error) = service_entry() { write_service_log(&format!("Service startup failed: {error}")); }
+    if let Err(error) = service_entry() {
+        write_service_log(&format!("Service startup failed: {error}"));
+    }
 }
 
 fn service_entry() -> Result<(), String> {
     let args: Vec<OsString> = std::env::args_os().collect();
-    let root_arg = args.windows(2).find(|pair| pair[0] == "--root").map(|pair| PathBuf::from(&pair[1])).ok_or("Не передан каталог данных службы")?;
-    let root = root_arg.canonicalize().map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?;
+    let root_arg = args
+        .windows(2)
+        .find(|pair| pair[0] == "--root")
+        .map(|pair| PathBuf::from(&pair[1]))
+        .ok_or("Не передан каталог данных службы")?;
+    let root = root_arg
+        .canonicalize()
+        .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?;
     let stopping = Arc::new(AtomicBool::new(false));
     let stop_flag = stopping.clone();
-    let status_handle = service_control_handler::register(SERVICE_NAME, move |control| match control {
-        ServiceControl::Stop | ServiceControl::Shutdown => { stop_flag.store(true, Ordering::SeqCst); ServiceControlHandlerResult::NoError }
-        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-        _ => ServiceControlHandlerResult::NotImplemented,
-    }).map_err(|e| format!("Не удалось зарегистрировать обработчик SCM: {e}"))?;
-    status_handle.set_service_status(ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: ServiceState::Running,
-        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: Duration::ZERO,
-        process_id: None,
-    }).map_err(|e| e.to_string())?;
+    let status_handle = service_control_handler::register(SERVICE_NAME, move |control| {
+        match control {
+            ServiceControl::Stop | ServiceControl::Shutdown => {
+                stop_flag.store(true, Ordering::SeqCst);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        }
+    })
+    .map_err(|e| format!("Не удалось зарегистрировать обработчик SCM: {e}"))?;
+    status_handle
+        .set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ScmState::Running,
+            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::ZERO,
+            process_id: None,
+        })
+        .map_err(|e| e.to_string())?;
 
     write_service_log("Scheduler service started");
-    let manager = RunManager::default();
+    let manager = Arc::new(RunManager::default());
     let mut scheduler = Scheduler::default();
+    let mut dispatcher = Dispatcher::new(4);
+    let history = match deck_history::HistoryStore::open(
+        &root.join("data/history.db"),
+        &root.join("data/history.key"),
+    ) {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            write_service_log(&format!("History disabled: {error}"));
+            None
+        }
+    };
+    let deck_path = root.join("config/deck.json");
+    let mut last_deck_error: Option<String> = None;
+
     while !stopping.load(Ordering::SeqCst) {
-        if let Ok(deck) = load_deck(&root.join("config/deck.json")) {
-            let now = chrono::Local::now();
-            let buttons: Vec<ScheduledButton> = deck.buttons.iter().filter_map(|button| button.cron.as_ref().map(|cron| ScheduledButton { id: button.id, cron: cron.clone(), enabled: button.enabled })).collect();
-            for id in scheduler.poll(&buttons, now) {
-                let Some(button) = deck.buttons.iter().find(|button| button.id == id && button.enabled) else { continue; };
-                write_service_log(&format!("Scheduled run: {} ({id})", button.name));
-                match manager.run(&root, button) {
-                    Ok(result) => write_service_log(&format!("Run ended {}: code={:?}, timeout={}, cancelled={}", button.name, result.exit_code, result.timed_out, result.cancelled)),
-                    Err(error) => write_service_log(&format!("Run failed {}: {error}", button.name)),
+        match load_deck(&deck_path) {
+            Ok(deck) => {
+                last_deck_error = None;
+                let now = chrono::Local::now();
+                let buttons: Vec<ScheduledButton> = deck
+                    .buttons
+                    .iter()
+                    .filter_map(|button| {
+                        button.cron.as_ref().map(|cron| ScheduledButton {
+                            id: button.id,
+                            cron: cron.clone(),
+                            enabled: button.enabled,
+                        })
+                    })
+                    .collect();
+                let due = scheduler.poll(&buttons, now);
+                let deck = Arc::new(deck);
+                let report = dispatcher.dispatch(&due, |id, _cancel| {
+                    let deck = deck.clone();
+                    let manager = manager.clone();
+                    let root = root.clone();
+                    let history = history.clone();
+                    let finished = Arc::new(AtomicBool::new(false));
+                    let flag = finished.clone();
+                    let handle = thread::spawn(move || {
+                        let Some(button) =
+                            deck.buttons.iter().find(|button| button.id == id && button.enabled)
+                        else {
+                            flag.store(true, Ordering::SeqCst);
+                            return;
+                        };
+                        write_service_log(&format!("Scheduled run: {} ({id})", button.name));
+                        match manager.run(&root, button) {
+                            Ok(result) => {
+                                write_service_log(&format!(
+                                    "Run ended {}: code={:?}, timeout={}, cancelled={}",
+                                    button.name, result.exit_code, result.timed_out, result.cancelled
+                                ));
+                                if let Some(history) = &history {
+                                    let summary = crate::run_summary(
+                                        &result,
+                                        &button.name,
+                                        "Расписание",
+                                        button.shell,
+                                    );
+                                    if let Err(error) = history.record(&summary) {
+                                        write_service_log(&format!(
+                                            "History write failed: {error}"
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                write_service_log(&format!("Run failed {}: {error}", button.name))
+                            }
+                        }
+                        flag.store(true, Ordering::SeqCst);
+                    });
+                    StartedRun { finished, handle }
+                });
+                if !report.busy.is_empty() {
+                    write_service_log(&format!(
+                        "Skipped {} due run(s): button already running",
+                        report.busy.len()
+                    ));
+                }
+                if !report.overflow.is_empty() {
+                    write_service_log(&format!(
+                        "Skipped {} due run(s): concurrency limit",
+                        report.overflow.len()
+                    ));
+                }
+                if !report.stopped.is_empty() {
+                    write_service_log(&format!(
+                        "Skipped {} due run(s): service stopping",
+                        report.stopped.len()
+                    ));
+                }
+            }
+            Err(error) => {
+                // Report a broken panel once, not on every poll tick.
+                if last_deck_error.as_deref() != Some(error.as_str()) {
+                    write_service_log(&format!("Panel unavailable: {error}"));
+                    last_deck_error = Some(error);
                 }
             }
         }
+        dispatcher.reap_finished();
         for _ in 0..10 {
-            if stopping.load(Ordering::SeqCst) { break; }
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
             thread::sleep(Duration::from_millis(100));
         }
     }
-    status_handle.set_service_status(ServiceStatus {
+
+    // STOP: acknowledge with StopPending, close the intake, cancel the
+    // active runs, wait a bounded time, then report Stopped.
+    let _ = status_handle.set_service_status(ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
-        current_state: ServiceState::Stopped,
+        current_state: ScmState::StopPending,
         controls_accepted: ServiceControlAccept::empty(),
         exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: Duration::ZERO,
+        checkpoint: 1,
+        wait_hint: Duration::from_secs(15),
         process_id: None,
-    }).map_err(|e| e.to_string())?;
-    write_service_log("Scheduler service stopped");
+    });
+    dispatcher.stop();
+    for id in dispatcher.active_ids() {
+        manager.cancel(id);
+    }
+    let finished = dispatcher.wait_finished(Duration::from_secs(10));
+    status_handle
+        .set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ScmState::Stopped,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::ZERO,
+            process_id: None,
+        })
+        .map_err(|e| e.to_string())?;
+    write_service_log(if finished {
+        "Scheduler service stopped"
+    } else {
+        "Scheduler service stopped with runs still terminating"
+    });
     Ok(())
 }
 
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn service_status_processes_are_configured_without_console_windows() {
-        // Guard the flag used by the two-second SCM status poll. Without this,
-        // every `sc.exe query` briefly creates a foreground console window.
-        assert_eq!(CREATE_NO_WINDOW, 0x08000000);
-        let _command = hidden_command("sc.exe");
+/// Appends one line to the service log. Concurrent run threads
+/// serialize on the lock so lines never interleave.
+fn write_service_log(message: &str) {
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let root = args
+        .windows(2)
+        .find(|pair| pair[0] == "--root")
+        .map(|pair| PathBuf::from(&pair[1]));
+    let Some(root) = root else { return };
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("log/service.log"))
+    {
+        let _ = writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339());
     }
 }
 
-fn write_service_log(message: &str) {
-    let args: Vec<OsString> = std::env::args_os().collect();
-    let root = args.windows(2).find(|pair| pair[0] == "--root").map(|pair| PathBuf::from(&pair[1]));
-    if let Some(root) = root {
-        use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(root.join("log/service.log")) {
-            let _ = writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339());
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    #[test]
+    fn hidden_command_never_creates_a_console_window() {
+        // The status poll runs every two seconds; without this flag
+        // every `sc.exe query` would flash a console window.
+        assert_eq!(CREATE_NO_WINDOW, 0x08000000);
+        assert_eq!(hidden_command("sc.exe").get_creation_flags(), CREATE_NO_WINDOW);
     }
 }

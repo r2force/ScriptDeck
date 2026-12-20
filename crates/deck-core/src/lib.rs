@@ -1,9 +1,30 @@
+//! Panel schema, validation and atomic persistence.
+//!
+//! Reading never touches the disk: a corrupted file is diagnosed without
+//! creating copies, and recovery falls back to the backup written by the
+//! previous successful save. Writing goes through a short cross-process
+//! lock and an expected-revision check so two windows cannot silently
+//! overwrite each other.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 pub const SCHEMA_VERSION: u32 = 1;
+
+/// How long a save may wait for another process holding the panel lock.
+const LOCK_WAIT: Duration = Duration::from_secs(4);
+/// A lock file untouched for longer than this is considered orphaned
+/// (its writer crashed) and may be stolen.
+const LOCK_STALE: Duration = Duration::from_secs(5);
+const LOCK_POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -23,80 +44,516 @@ pub struct ScriptButton {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum Shell { Powershell, Cmd }
+pub enum Shell {
+    Powershell,
+    Cmd,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Deck { pub version: u32, pub columns: u8, #[serde(default = "default_rows")] pub rows: u8, #[serde(default = "default_button_size")] pub button_size: u8, pub buttons: Vec<ScriptButton> }
-fn default_rows() -> u8 { 2 }
-fn default_button_size() -> u8 { 100 }
-impl Default for Deck { fn default() -> Self { Self { version: SCHEMA_VERSION, columns: 4, rows: 2, button_size: 100, buttons: vec![] } } }
+#[serde(rename_all = "camelCase")]
+pub struct Deck {
+    pub version: u32,
+    /// Data revision of this panel copy, bumped by every successful save.
+    /// `version` is the schema version and must not be confused with it.
+    #[serde(default)]
+    pub revision: u64,
+    pub columns: u8,
+    #[serde(default = "default_rows")]
+    pub rows: u8,
+    #[serde(default = "default_button_size")]
+    pub button_size: u8,
+    pub buttons: Vec<ScriptButton>,
+}
+
+fn default_rows() -> u8 {
+    2
+}
+fn default_button_size() -> u8 {
+    100
+}
+
+impl Default for Deck {
+    fn default() -> Self {
+        Self {
+            version: SCHEMA_VERSION,
+            revision: 0,
+            columns: 4,
+            rows: 2,
+            button_size: 100,
+            buttons: vec![],
+        }
+    }
+}
 
 impl Deck {
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != SCHEMA_VERSION { return Err(format!("Неподдерживаемая версия панели: {}", self.version)); }
-        if !(1..=8).contains(&self.columns) { return Err("Число столбцов должно быть от 1 до 8".into()); }
-        if !(1..=8).contains(&self.rows) { return Err("Число строк должно быть от 1 до 8".into()); }
-        if !(70..=150).contains(&self.button_size) { return Err("Размер кнопок должен быть от 70 до 150 процентов".into()); }
-        if self.buttons.len() > 64 { return Err("Панель не может содержать больше 64 кнопок".into()); }
+        if self.version != SCHEMA_VERSION {
+            return Err(format!("Неподдерживаемая версия панели: {}", self.version));
+        }
+        if !(1..=8).contains(&self.columns) {
+            return Err("Число столбцов должно быть от 1 до 8".into());
+        }
+        if !(1..=8).contains(&self.rows) {
+            return Err("Число строк должно быть от 1 до 8".into());
+        }
+        if !(70..=150).contains(&self.button_size) {
+            return Err("Размер кнопок должен быть от 70 до 150 процентов".into());
+        }
+        if self.buttons.len() > 64 {
+            return Err("Панель не может содержать больше 64 кнопок".into());
+        }
         let mut ids = std::collections::HashSet::new();
         for b in &self.buttons {
-            if b.name.trim().is_empty() || b.name.chars().count() > 42 { return Err("Название кнопки обязательно и должно быть короче 43 символов".into()); }
-            if b.command.trim().is_empty() { return Err(format!("У кнопки «{}» нет команды", b.name)); }
-            if b.timeout_seconds == 0 || b.timeout_seconds > 86_400 { return Err("Тайм-аут должен быть от 1 до 86400 секунд".into()); }
-            if !ids.insert(b.id) { return Err("Идентификаторы кнопок должны быть уникальны".into()); }
-            if let Some(cron) = &b.cron { if cron.split_whitespace().count() != 5 { return Err(format!("Некорректное выражение cron у «{}»", b.name)); } }
+            if b.name.trim().is_empty() || b.name.chars().count() > 42 {
+                return Err("Название кнопки обязательно и должно быть короче 43 символов".into());
+            }
+            if b.command.trim().is_empty() {
+                return Err(format!("У кнопки «{}» нет команды", b.name));
+            }
+            if b.timeout_seconds == 0 || b.timeout_seconds > 86_400 {
+                return Err("Тайм-аут должен быть от 1 до 86400 секунд".into());
+            }
+            if !ids.insert(b.id) {
+                return Err("Идентификаторы кнопок должны быть уникальны".into());
+            }
+            // One validator for reads and writes: a full cron parse, not
+            // just a field count, so IPC and disk agree on what is valid.
+            if let Some(cron) = &b.cron {
+                deck_scheduler::CronExpression::parse(cron)
+                    .map_err(|e| format!("Некорректное выражение cron у «{}»: {e}", b.name))?;
+            }
         }
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunRecord { pub id: Uuid, pub button_id: Uuid, pub button_name: String, pub shell: String, pub command: String, pub source: String, pub stdout: String, pub stderr: String, pub started_at: DateTime<Utc>, pub duration_ms: u64, pub exit_code: Option<i32>, pub cancelled: bool, pub error: Option<String> }
+pub struct PortablePaths {
+    pub root: PathBuf,
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub images: PathBuf,
+    pub scripts: PathBuf,
+    pub logs: PathBuf,
+    pub temp: PathBuf,
+    pub webview: PathBuf,
+}
 
-pub struct PortablePaths { pub root: PathBuf, pub config: PathBuf, pub data: PathBuf, pub images: PathBuf, pub scripts: PathBuf, pub logs: PathBuf, pub temp: PathBuf, pub webview: PathBuf }
 impl PortablePaths {
     pub fn beside(executable: &Path) -> Result<Self, String> {
-        let root = executable.parent().ok_or("Не удалось определить папку приложения")?.to_path_buf();
-        let p = Self { config: root.join("config"), data: root.join("data"), images: root.join("images"), scripts: root.join("scripts"), logs: root.join("log"), temp: root.join("tmp"), webview: root.join("data/webview"), root };
-        for dir in [&p.config, &p.data, &p.images, &p.scripts, &p.logs, &p.temp, &p.webview] { fs::create_dir_all(dir).map_err(|e| format!("Не удаётся создать {}: {e}", dir.display()))?; }
-        let probe = p.temp.join(".write-test"); fs::write(&probe, b"ok").map_err(|e| format!("Папка приложения должна быть доступна для записи: {e}"))?; let _ = fs::remove_file(probe);
+        let root = executable
+            .parent()
+            .ok_or("Не удалось определить папку приложения")?
+            .to_path_buf();
+        let p = Self {
+            config: root.join("config"),
+            data: root.join("data"),
+            images: root.join("images"),
+            scripts: root.join("scripts"),
+            logs: root.join("log"),
+            temp: root.join("tmp"),
+            webview: root.join("data/webview"),
+            root,
+        };
+        for dir in [
+            &p.config,
+            &p.data,
+            &p.images,
+            &p.scripts,
+            &p.logs,
+            &p.temp,
+            &p.webview,
+        ] {
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("Не удаётся создать {}: {e}", dir.display()))?;
+        }
+        let probe = p.temp.join(".write-test");
+        fs::write(&probe, b"ok")
+            .map_err(|e| format!("Папка приложения должна быть доступна для записи: {e}"))?;
+        let _ = fs::remove_file(&probe);
+        p.prune_stale_scripts();
         Ok(p)
     }
-    pub fn deck_file(&self) -> PathBuf { self.config.join("deck.json") }
+
+    pub fn deck_file(&self) -> PathBuf {
+        self.config.join("deck.json")
+    }
+
+    pub fn history_db(&self) -> PathBuf {
+        self.data.join("history.db")
+    }
+
+    pub fn history_key(&self) -> PathBuf {
+        self.data.join("history.key")
+    }
+
+    /// Removes leftover run scripts older than a week (a crashed process
+    /// cannot run its cleanup guard). Recent files are never touched, so
+    /// a run of another process is safe; unique run names already make
+    /// retries possible without this pass.
+    fn prune_stale_scripts(&self) {
+        let Ok(entries) = fs::read_dir(&self.temp) else {
+            return;
+        };
+        let now = Utc::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("scriptdeck-") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(modified) = meta.modified() else { continue };
+            let Ok(age) = now.signed_duration_since(DateTime::<Utc>::from(modified)).to_std()
+            else {
+                continue;
+            };
+            if age > Duration::from_secs(7 * 24 * 3600) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// Parses and validates a panel file. Pure read: no copies, no writes.
+fn read_valid(path: &Path) -> Option<Deck> {
+    let text = fs::read_to_string(path).ok()?;
+    let deck: Deck = serde_json::from_str(&text).ok()?;
+    deck.validate().ok()?;
+    Some(deck)
+}
+
+/// Explains why a panel file was rejected without echoing file contents
+/// (AGENTS.md: no command text in diagnostics). serde_json errors carry
+/// only a category and a position; validation messages carry names, not
+/// commands.
+fn read_error(path: &Path) -> String {
+    match fs::read_to_string(path) {
+        Err(e) => format!("Не удалось прочитать панель: {e}"),
+        Ok(text) => match serde_json::from_str::<Deck>(&text) {
+            Err(e) => format!(
+                "Файл панели повреждён: ошибка данных (строка {}, колонка {})",
+                e.line(),
+                e.column()
+            ),
+            Ok(deck) => format!(
+                "Файл панели повреждён: {}",
+                deck.validate()
+                    .err()
+                    .unwrap_or_else(|| "неизвестная ошибка".into())
+            ),
+        },
+    }
 }
 
 pub fn load_deck(path: &Path) -> Result<Deck, String> {
-    if !path.exists() { return Ok(Deck::default()); }
-    let bytes = fs::read(path).map_err(|e| format!("Не удалось прочитать панель: {e}"))?;
-    let deck: Deck = serde_json::from_slice(&bytes).map_err(|e| { let broken = path.with_extension(format!("json.corrupt-{}", Utc::now().format("%Y%m%d%H%M%S"))); let _ = fs::write(broken, &bytes); format!("Файл панели повреждён; исходный файл сохранён. {e}") })?;
-    deck.validate()?; Ok(deck)
-}
-
-pub fn save_deck(path: &Path, deck: &Deck) -> Result<(), String> {
-    deck.validate()?;
-    let bytes = serde_json::to_vec_pretty(deck).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp"); let backup = path.with_extension("json.bak");
-    fs::write(&tmp, bytes).map_err(|e| format!("Не удалось записать временный файл: {e}"))?;
-    if path.exists() { fs::copy(path, &backup).map_err(|e| format!("Не удалось создать резервную копию: {e}"))?; }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
-        let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
-        let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
-        if ok == 0 { return Err(format!("Не удалось атомарно заменить файл панели: {}", std::io::Error::last_os_error())); }
+    if !path.exists() {
+        return Ok(Deck::default());
     }
-    #[cfg(not(windows))]
-    fs::rename(&tmp, path).map_err(|e| format!("Не удалось атомарно сохранить панель: {e}"))?;
-    Ok(())
+    if let Some(deck) = read_valid(path) {
+        return Ok(deck);
+    }
+    // The stored JSON is invalid: recover from the backup written by the
+    // previous successful save, without touching the disk.
+    let backup = path.with_extension("json.bak");
+    if backup.exists() {
+        if let Some(deck) = read_valid(&backup) {
+            return Ok(deck);
+        }
+    }
+    Err(read_error(path))
 }
 
-#[cfg(test)] mod tests {
+/// Saves the panel atomically under a cross-process lock and checks the
+/// expected revision, returning the new revision. Two windows loading
+/// the same revision cannot both succeed: the loser gets an explicit
+/// conflict instead of silently dropping the other window's changes.
+pub fn save_deck(path: &Path, deck: &Deck) -> Result<u64, String> {
+    deck.validate()?;
+    with_panel_lock(path, || {
+        let current = read_valid(path);
+        if let Some(current) = &current {
+            if current.revision != deck.revision {
+                return Err(
+                    "Панель изменена в другом окне; обновите её перед сохранением".into(),
+                );
+            }
+        }
+        let mut saved = deck.clone();
+        saved.revision = deck.revision + 1;
+        let bytes = serde_json::to_vec_pretty(&saved).map_err(|e| e.to_string())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "Путь к панели не может быть пустым".to_string())?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Не удалось создать папку панели: {e}"))?;
+        let tmp = path.with_extension("json.tmp");
+        let backup = path.with_extension("json.bak");
+        fs::write(&tmp, &bytes).map_err(|e| format!("Не удалось записать временный файл: {e}"))?;
+        if path.exists() {
+            fs::copy(path, &backup)
+                .map_err(|e| format!("Не удалось создать резервную копию: {e}"))?;
+        }
+        replace_file(&tmp, path)
+            .map_err(|e| format!("Не удалось атомарно сохранить панель: {e}"))?;
+        Ok(saved.revision)
+    })
+}
+
+/// Serializes writers through a lock file beside the panel. The lock is
+/// released when the process dies, and an orphaned lock left by a crash
+/// is stolen after LOCK_STALE so a retry is always possible.
+fn with_panel_lock<T>(target: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let lock_path = target.with_extension("json.lock");
+    let started = Instant::now();
+    let mut stole = false;
+    let file = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(file) => break file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                let stale = fs::metadata(&lock_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .map(|age| age > LOCK_STALE)
+                    .unwrap_or(false);
+                if stale && !stole {
+                    // One steal attempt per save keeps two waiters from
+                    // removing each other's fresh lock in a loop.
+                    stole = true;
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                if started.elapsed() >= LOCK_WAIT {
+                    return Err("Панель сохраняется другим окном; повторите позже".into());
+                }
+                thread::sleep(LOCK_POLL);
+            }
+            Err(e) => return Err(format!("Не удалось заблокировать панель: {e}")),
+        }
+    };
+    let result = f();
+    drop(file);
+    let _ = fs::remove_file(&lock_path);
+    result
+}
+
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+    let from_wide: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to_wide: Vec<u16> = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // MOVEFILE_REPLACE_EXISTING replaces a target another process may
+    // hold open for reading: the file becomes shared with delete.
+    let ok = unsafe {
+        MoveFileExW(
+            from_wide.as_ptr(),
+            to_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+mod tests {
     use super::*;
-    #[test] fn empty_deck_is_valid_and_versioned() { let d=Deck::default(); assert_eq!(d.version, SCHEMA_VERSION); assert!(d.validate().is_ok()); }
-    #[test] fn rejects_invalid_grid() { let d=Deck { columns: 0, ..Deck::default() }; assert!(d.validate().is_err()); }
-    #[test] fn round_trip_persists_and_creates_backup() { let dir=tempfile::tempdir().unwrap(); let path=dir.path().join("deck.json"); let d=Deck::default(); save_deck(&path,&d).unwrap(); assert_eq!(load_deck(&path).unwrap(),d); save_deck(&path,&d).unwrap(); assert!(path.with_extension("json.bak").exists()); }
-    #[test] fn broken_json_is_preserved() { let dir=tempfile::tempdir().unwrap(); let path=dir.path().join("deck.json"); fs::write(&path,b"{").unwrap(); assert!(load_deck(&path).is_err()); assert_eq!(fs::read(path).unwrap(),b"{"); assert_eq!(fs::read_dir(dir.path()).unwrap().count(),2); }
+    use std::fs;
+
+    fn valid_deck() -> Deck {
+        let mut d = Deck::default();
+        d.buttons.push(ScriptButton {
+            id: Uuid::new_v4(),
+            name: "Тест".into(),
+            icon: 0,
+            color: 0,
+            shell: Shell::Powershell,
+            command: "Write-Output 1".into(),
+            working_dir: ".".into(),
+            timeout_seconds: 30,
+            confirm: false,
+            cron: None,
+            enabled: true,
+        });
+        d
+    }
+
+    #[test]
+    fn empty_deck_is_valid_and_versioned() {
+        let d = Deck::default();
+        assert_eq!(d.version, SCHEMA_VERSION);
+        assert_eq!(d.revision, 0);
+        assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_grid() {
+        let d = Deck {
+            columns: 0,
+            ..Deck::default()
+        };
+        assert!(d.validate().is_err());
+    }
+
+    #[test]
+    fn round_trip_persists_and_creates_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let mut d = valid_deck();
+        let rev = save_deck(&path, &d).unwrap();
+        assert_eq!(rev, 1);
+        d.revision = 1;
+        assert_eq!(load_deck(&path).unwrap(), d);
+        assert!(path.with_extension("json.bak").exists());
+        let rev = save_deck(&path, &d).unwrap();
+        assert_eq!(rev, 2);
+        assert!(!dir.path().join("deck.json.lock").exists());
+    }
+
+    #[test]
+    fn legacy_json_without_revision_loads_and_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        // Pre-revision panel file: no `revision` field at all.
+        fs::write(
+            &path,
+            br#"{"version":1,"columns":3,"rows":2,"buttonSize":100,"buttons":[]}"#,
+        )
+        .unwrap();
+        let mut deck = load_deck(&path).unwrap();
+        assert_eq!(deck.revision, 0);
+        assert_eq!(deck.columns, 3);
+        deck.columns = 4;
+        assert_eq!(save_deck(&path, &deck).unwrap(), 1);
+        assert_eq!(load_deck(&path).unwrap().columns, 4);
+    }
+
+    #[test]
+    fn stale_revision_is_rejected_as_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let deck = Deck::default();
+        save_deck(&path, &deck).unwrap(); // disk revision becomes 1
+        let err = save_deck(&path, &deck).unwrap_err(); // sender still says 0
+        assert!(err.contains("изменена в другом окне"), "{err}");
+        let mut fresh = deck;
+        fresh.revision = 1;
+        assert_eq!(save_deck(&path, &fresh).unwrap(), 2);
+    }
+
+    #[test]
+    fn broken_json_is_diagnosed_without_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        fs::write(&path, b"{").unwrap();
+        let before: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        for _ in 0..100 {
+            let err = load_deck(&path).unwrap_err();
+            assert!(err.contains("повреждён"), "{err}");
+            // Reading must not echo file contents (no command text).
+            assert!(!err.contains('{'), "{err}");
+        }
+        let after: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(before.len(), after.len(), "reading must not create copies");
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn backup_is_used_when_the_panel_is_corrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let mut deck = valid_deck();
+        save_deck(&path, &deck).unwrap(); // creates deck.json (rev 1)
+        deck.revision = 1;
+        save_deck(&path, &deck).unwrap(); // creates deck.json.bak (rev 1)
+        fs::write(&path, b"{broken json").unwrap();
+        let recovered = load_deck(&path).unwrap();
+        assert_eq!(recovered.revision, 1);
+        assert_eq!(recovered.buttons.len(), deck.buttons.len());
+        // Recovery must not leave timestamped copies behind.
+        let copies: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
+            .collect();
+        assert!(copies.is_empty());
+        deck.revision = recovered.revision;
+        deck.buttons = recovered.buttons;
+        assert!(save_deck(&path, &deck).is_ok(), "valid panel must save again");
+    }
+
+    #[test]
+    fn reading_a_valid_file_never_changes_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        save_deck(&path, &Deck::default()).unwrap();
+        let backup = path.with_extension("json.bak");
+        let bak_before = fs::read(&backup).unwrap();
+        let listing_before = fs::read_dir(dir.path()).unwrap().count();
+        for _ in 0..100 {
+            load_deck(&path).unwrap();
+        }
+        assert_eq!(fs::read(&backup).unwrap(), bak_before);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), listing_before);
+    }
+
+    #[test]
+    fn invalid_five_field_cron_is_explicitly_diagnosed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let mut deck = valid_deck();
+        deck.buttons[0].cron = Some("90 * * * *".into());
+        let save_err = save_deck(&path, &deck).unwrap_err();
+        assert!(save_err.contains("Некорректное выражение cron"), "{save_err}");
+        assert!(save_err.contains("Тест"), "{save_err}");
+        // The same validator rejects the file on read.
+        fs::create_dir_all(dir.path()).unwrap();
+        let mut ok = valid_deck();
+        ok.revision = 0;
+        save_deck(&path, &ok).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let text = text.replace(
+            "\"command\": \"Write-Output 1\"",
+            "\"command\": \"Write-Output 1\", \"cron\": \"90 * * * *\"",
+        );
+        bytes = text.into_bytes();
+        fs::write(&path, &bytes).unwrap();
+        let load_err = load_deck(&path).unwrap_err();
+        assert!(
+            load_err.contains("Некорректное выражение cron") || load_err.contains("повреждён"),
+            "{load_err}"
+        );
+    }
+
+    #[test]
+    fn history_paths_sit_beside_the_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("ScriptDeck.exe");
+        fs::write(&exe, b"").unwrap();
+        let paths = PortablePaths::beside(&exe).unwrap();
+        assert_eq!(paths.history_db(), dir.path().join("data/history.db"));
+        assert_eq!(paths.history_key(), dir.path().join("data/history.key"));
+    }
 }

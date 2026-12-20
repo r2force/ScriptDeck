@@ -1,21 +1,48 @@
+//! Process execution for saved buttons.
+//!
+//! Each run gets a unique run id, so the temporary script name is unique
+//! across processes and manual + scheduled runs of one button cannot
+//! clobber each other's files. A cross-process file lock enforces one
+//! active run per button. A Windows Job Object owns the process tree:
+//! the tree is terminated on timeout/cancel and does not outlive the
+//! run, so a descendant holding the output pipe cannot push the run
+//! past its deadline. Output reading is additionally bounded by a
+//! documented grace period.
+
 use deck_core::{ScriptButton, Shell};
 use serde::Serialize;
-use std::{
-    collections::HashMap,
-    fs::{self, File},
-    io::Write,
-    path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
-};
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 #[cfg(windows)]
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use thiserror::Error;
 use uuid::Uuid;
-#[cfg(windows)]
-use std::{thread, time::{Duration, Instant}};
 
 #[cfg(windows)]
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+use std::process::{Child, Command, ExitStatus, Stdio};
+#[cfg(windows)]
+use std::thread::{self, JoinHandle};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
+/// Documented spare: after the process tree is supposed to be gone,
+/// readers get this long to finish before the run returns with whatever
+/// was read. Worst case a run takes `timeout + PIPE_GRACE`.
+#[cfg(windows)]
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+/// After a kill request, how long the direct child gets to exit.
+#[cfg(windows)]
+const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+#[cfg(windows)]
+const OUTPUT_LIMIT: usize = 120 * 1024;
 
 #[derive(Debug, Error)]
 pub enum RunError {
@@ -34,6 +61,7 @@ pub enum RunError {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunOutput {
+    pub run_id: Uuid,
     pub button_id: Uuid,
     pub started_at: String,
     pub duration_ms: u64,
@@ -47,158 +75,516 @@ pub struct RunOutput {
     pub error: Option<String>,
 }
 
+struct ActiveRun {
+    cancel: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
-pub struct RunManager { active: Mutex<HashMap<Uuid, Arc<AtomicBool>>> }
+pub struct RunManager {
+    active: Mutex<HashMap<Uuid, ActiveRun>>,
+}
 
 impl RunManager {
     pub fn cancel(&self, id: Uuid) -> bool {
-        self.active.lock().ok().and_then(|active| active.get(&id).cloned()).is_some_and(|flag| {
-            flag.store(true, Ordering::SeqCst);
-            true
-        })
+        self.active
+            .lock()
+            .ok()
+            .and_then(|active| active.get(&id).cloned())
+            .is_some_and(|run| {
+                run.cancel.store(true, Ordering::SeqCst);
+                true
+            })
     }
 
     pub fn is_running(&self, id: Uuid) -> bool {
-        self.active.lock().map(|active| active.contains_key(&id)).unwrap_or(false)
+        self.active
+            .lock()
+            .is_ok_and(|active| active.contains_key(&id))
     }
 
     pub fn run(&self, root: &Path, button: &ScriptButton) -> Result<RunOutput, RunError> {
+        let run_id = Uuid::new_v4();
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut active = self.active.lock().map_err(|e| RunError::Prepare(e.to_string()))?;
-            if active.contains_key(&button.id) { return Err(RunError::AlreadyRunning); }
-            active.insert(button.id, cancel.clone());
+            if active.contains_key(&button.id) {
+                return Err(RunError::AlreadyRunning);
+            }
+            active.insert(button.id, ActiveRun { cancel: cancel.clone() });
         }
-        let result = self.run_inner(root, button, cancel);
-        if let Ok(mut active) = self.active.lock() { active.remove(&button.id); }
+        let result = self.run_inner(root, button, cancel, run_id);
+        if let Ok(mut active) = self.active.lock() {
+            active.remove(&button.id);
+        }
         result
     }
 
-    fn run_inner(&self, root: &Path, button: &ScriptButton, cancel: Arc<AtomicBool>) -> Result<RunOutput, RunError> {
+    fn run_inner(
+        &self,
+        root: &Path,
+        button: &ScriptButton,
+        cancel: Arc<AtomicBool>,
+        run_id: Uuid,
+    ) -> Result<RunOutput, RunError> {
         #[cfg(not(windows))]
-        { let _ = (root, button, cancel); return Err(RunError::UnsupportedPlatform); }
+        {
+            let _ = (root, button, cancel, run_id);
+            Err(RunError::UnsupportedPlatform)
+        }
         #[cfg(windows)]
-        run_windows(root, button, cancel)
+        {
+            run_windows(root, button, cancel, run_id)
+        }
     }
 }
 
 #[cfg(windows)]
-fn run_windows(root: &Path, button: &ScriptButton, cancel: Arc<AtomicBool>) -> Result<RunOutput, RunError> {
+fn run_windows(
+    root: &Path,
+    button: &ScriptButton,
+    cancel: Arc<AtomicBool>,
+    run_id: Uuid,
+) -> Result<RunOutput, RunError> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-    let root = root.canonicalize().map_err(|e| RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}")))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}")))?;
     let workdir = resolve_workdir(&root, &button.working_dir)?;
-    let ext = match button.shell { Shell::Powershell => "ps1", Shell::Cmd => "cmd" };
-    let script = root.join("tmp").join(format!("scriptdeck-{}.{}", button.id, ext));
-    write_script(&script, button).map_err(RunError::Prepare)?;
+    let ext = match button.shell {
+        Shell::Powershell => "ps1",
+        Shell::Cmd => "cmd",
+    };
+    // Unique per run: two processes (UI and service) or two rapid runs
+    // never share a script file, and a crash cannot block a retry.
+    let script = root
+        .join("tmp")
+        .join(format!("scriptdeck-{run_id}-{}.{ext}", button.id));
+    write_script(&script, button)?;
+    let _script_guard = ScriptGuard(script.clone());
 
-    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let executable = match button.shell { Shell::Powershell => system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"), Shell::Cmd => system_root.join(r"System32\cmd.exe") };
+    // Cross-process coordination by root + button UUID: manual and
+    // scheduled runs of one button are exclusive, whoever gets the
+    // lock runs; the loser reports the same busy error as an
+    // in-process duplicate.
+    let _run_lock = RunLock::acquire(&root.join("tmp"), button.id)?;
+
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let executable = match button.shell {
+        Shell::Powershell => system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        Shell::Cmd => system_root.join(r"System32\cmd.exe"),
+    };
     let executed_command = match button.shell {
-        Shell::Powershell => format!("\"{}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"", executable.display(), script.display()),
-        Shell::Cmd => format!("\"{}\" /d /s /c \"\\\"{}\\\"\"", executable.display(), script.display()),
+        Shell::Powershell => format!(
+            "\"{}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+            executable.display(),
+            script.display()
+        ),
+        Shell::Cmd => format!(
+            "\"{}\" /d /s /c \"\\\"{}\\\"\"",
+            executable.display(),
+            script.display()
+        ),
     };
     let mut command = match button.shell {
         Shell::Powershell => {
-            let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-            let executable = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-            let mut c = Command::new(executable);
-            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
+            let mut c = Command::new(&executable);
+            c.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script);
             c
         }
         Shell::Cmd => {
-            let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-            let executable = system.join(r"System32\cmd.exe");
-            let mut c = Command::new(executable);
+            let mut c = Command::new(&executable);
             c.args(["/d", "/s", "/c"]).arg(format!("\"{}\"", script.display()));
             c
         }
     };
-    command.current_dir(&workdir).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .current_dir(&workdir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let started = chrono::Local::now();
     let clock = Instant::now();
-    let mut child = command.spawn().map_err(|e| { let _ = fs::remove_file(&script); RunError::Spawn(e.to_string()) })?;
+    let mut child = command.spawn().map_err(|e| RunError::Spawn(e.to_string()))?;
     let pid = child.id();
-    let (stdout, out_truncated) = drain(child.stdout.take().expect("stdout was piped"));
-    let (stderr, err_truncated) = drain(child.stderr.take().expect("stderr was piped"));
+
+    // The job owns the tree: kill-on-close ends every descendant when
+    // the run ends, and terminate kills the whole tree on timeout or
+    // cancel. If assignment is refused (restricted environments), the
+    // run still works; taskkill and the bounded read below take over.
+    let job = JobObject::assign(pid);
+    let mut stdout = Reader::spawn(child.stdout.take().expect("stdout was piped"));
+    let mut stderr = Reader::spawn(child.stderr.take().expect("stderr was piped"));
     let limit = Duration::from_secs(button.timeout_seconds.max(1) as u64);
     let mut timed_out = false;
     let mut cancelled = false;
 
-    let exit = loop {
-        if let Some(status) = child.try_wait().map_err(|e| RunError::Wait(e.to_string()))? { break Some(status); }
-        if cancel.load(Ordering::SeqCst) { cancelled = true; terminate_tree(&mut child, pid); break child.wait().ok(); }
-        if clock.elapsed() >= limit { timed_out = true; terminate_tree(&mut child, pid); break child.wait().ok(); }
+    let exit: Result<Option<ExitStatus>, RunError> = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) => {}
+            Err(e) => break Err(RunError::Wait(e.to_string())),
+        }
+        if cancel.load(Ordering::SeqCst) {
+            cancelled = true;
+            terminate_tree(&mut child, pid, &job);
+            break wait_bounded(&mut child);
+        }
+        if clock.elapsed() >= limit {
+            timed_out = true;
+            terminate_tree(&mut child, pid, &job);
+            break wait_bounded(&mut child);
+        }
         thread::sleep(POLL_INTERVAL);
     };
-    let stdout = collect(stdout);
-    let stderr = collect(stderr);
-    let _ = fs::remove_file(&script);
+    // Closing the job terminates whatever is left of the tree, which
+    // closes the output pipes and lets the readers below finish
+    // instead of waiting for a descendant that outlived its parent.
+    drop(job);
+    let exit = exit?;
+    stdout.await_grace(PIPE_GRACE);
+    stderr.await_grace(PIPE_GRACE);
+    let (stdout_text, out_truncated) = stdout.finish();
+    let (stderr_text, err_truncated) = stderr.finish();
     Ok(RunOutput {
-        button_id: button.id, started_at: started.to_rfc3339(), duration_ms: clock.elapsed().as_millis() as u64,
-        exit_code: exit.and_then(|s| s.code()), cancelled, timed_out, stdout, stderr, executed_command,
-        output_truncated: out_truncated.load(Ordering::Relaxed) || err_truncated.load(Ordering::Relaxed),
+        run_id,
+        button_id: button.id,
+        started_at: started.to_rfc3339(),
+        duration_ms: clock.elapsed().as_millis() as u64,
+        exit_code: exit.and_then(|s| s.code()),
+        cancelled,
+        timed_out,
+        stdout: stdout_text,
+        stderr: stderr_text,
+        executed_command,
+        output_truncated: out_truncated || err_truncated,
         error: timed_out.then(|| format!("Превышен тайм-аут {} с", button.timeout_seconds)),
     })
 }
 
 fn resolve_workdir(root: &Path, configured: &str) -> Result<PathBuf, RunError> {
-    let configured = if configured.trim().is_empty() { "." } else { configured };
+    let configured = if configured.trim().is_empty() {
+        "."
+    } else {
+        configured
+    };
     let path = Path::new(configured);
-    let resolved = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
-    let resolved = resolved.canonicalize().map_err(|e| RunError::Prepare(format!("Не удалось открыть рабочую папку {}: {e}", resolved.display())))?;
-    if !resolved.is_dir() { return Err(RunError::Prepare(format!("Рабочая папка не является каталогом: {}", resolved.display()))); }
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    let resolved = resolved.canonicalize().map_err(|e| {
+        RunError::Prepare(format!(
+            "Не удалось открыть рабочую папку {}: {e}",
+            resolved.display()
+        ))
+    })?;
+    if !resolved.is_dir() {
+        return Err(RunError::Prepare(format!(
+            "Рабочая папка не является каталогом: {}",
+            resolved.display()
+        )));
+    }
     Ok(resolved)
 }
 
-fn write_script(path: &Path, button: &ScriptButton) -> Result<(), String> {
-    if !path.parent().is_some_and(Path::exists) { return Err("Каталог tmp приложения не создан".into()); }
-    let mut file = File::create(path).map_err(|e| e.to_string())?;
-    match button.shell {
-        Shell::Powershell => {
-            file.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
-            file.write_all(b"$ErrorActionPreference = 'Stop'\r\n$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\r\n").map_err(|e| e.to_string())?;
-        }
-        Shell::Cmd => { file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n").map_err(|e| e.to_string())?; }
+/// Creates the script file exclusively: the caller's unique run id makes
+/// collisions impossible, and create_new turns any unexpected leftover
+/// into a clean preparation error instead of silently overwriting a
+/// file another run may still be reading.
+fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
+    if !path.parent().is_some_and(Path::exists) {
+        return Err(RunError::Prepare("Каталог tmp приложения не создан".into()));
     }
-    file.write_all(button.command.as_bytes()).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())
+    // Failure to create is reported without touching the existing file:
+    // it may belong to another run.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| RunError::Prepare(format!("Не удалось создать файл сценария: {e}")))?;
+    let written = (|| -> io::Result<()> {
+        match button.shell {
+            Shell::Powershell => {
+                file.write_all(&[0xEF, 0xBB, 0xBF])?;
+                file.write_all(
+                    b"$ErrorActionPreference = 'Stop'\r\n$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\r\n",
+                )?;
+            }
+            Shell::Cmd => file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n")?,
+        }
+        file.write_all(button.command.as_bytes())?;
+        file.flush()
+    })();
+    if let Err(e) = written {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(RunError::Prepare(e.to_string()));
+    }
+    Ok(())
+}
+
+/// Removes the temporary script on every exit path of a run.
+#[cfg(windows)]
+struct ScriptGuard(PathBuf);
+
+#[cfg(windows)]
+impl Drop for ScriptGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Cross-process exclusion per button, held for the whole run. The lock
+/// is an OS file lock: it is released automatically when the holding
+/// process dies, so a crash never leaves the button permanently busy,
+/// and the lock file itself is kept (unlinking it would race with a
+/// waiter that already opened the same file).
+#[cfg(windows)]
+struct RunLock {
+    _file: fs::File,
 }
 
 #[cfg(windows)]
-fn terminate_tree(child: &mut std::process::Child, pid: u32) {
+impl RunLock {
+    fn acquire(tmp: &Path, button_id: Uuid) -> Result<RunLock, RunError> {
+        let path = tmp.join(format!(".scriptdeck-run-{button_id}.lock"));
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| RunError::Prepare(format!("Не удалось открыть блокировку запуска: {e}")))?;
+        match lock_exclusive(&file) {
+            Ok(true) => Ok(RunLock { _file: file }),
+            Ok(false) => Err(RunError::AlreadyRunning),
+            Err(e) => Err(RunError::Prepare(format!(
+                "Не удалось заблокировать запуск: {e}"
+            ))),
+        }
+    }
+}
+
+/// Non-blocking exclusive lock via LockFileEx; the lock vanishes with
+/// the handle, including when the process crashes.
+#[cfg(windows)]
+fn lock_exclusive(file: &fs::File) -> Result<bool, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        LockFileEx(
+            file.as_raw_handle() as _,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if ok != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(33) {
+        // ERROR_LOCK_VIOLATION: another process holds the lock.
+        return Ok(false);
+    }
+    Err(error.to_string())
+}
+
+/// Windows Job Object with kill-on-close: every process assigned to the
+/// job (and their descendants) is terminated when the handle closes.
+#[cfg(windows)]
+struct JobObject(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl JobObject {
+    fn assign(pid: u32) -> Option<JobObject> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            AssignProcessToJobObject, CreateJobObjectW, OpenProcess, SetInformationJobObject,
+            PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if process.is_null() {
+                CloseHandle(job);
+                return None;
+            }
+            let assigned = AssignProcessToJobObject(job, process);
+            CloseHandle(process);
+            if assigned == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(JobObject(job))
+        }
+    }
+
+    fn terminate(&self) {
+        use windows_sys::Win32::System::Threading::TerminateJobObject;
+        unsafe {
+            TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for JobObject {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// Kills the whole tree: the job first, taskkill /T as the fallback for
+/// the case where job assignment was refused.
+#[cfg(windows)]
+fn terminate_tree(child: &mut Child, pid: u32, job: &Option<JobObject>) {
     use std::os::windows::process::CommandExt;
-    let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    if let Some(job) = job {
+        job.terminate();
+    }
+    let system = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let taskkill = system.join(r"System32\taskkill.exe");
-    let killed = Command::new(taskkill).args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x08000000).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    if !killed { let _ = child.kill(); }
+    let killed = Command::new(taskkill)
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(0x08000000)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !killed {
+        let _ = child.kill();
+    }
+}
+
+/// Waits for the child after a kill, bounded so an unkillable process
+/// cannot hang the run forever; `None` means the wait budget expired.
+#[cfg(windows)]
+fn wait_bounded(child: &mut Child) -> Result<Option<ExitStatus>, RunError> {
+    let deadline = Instant::now() + TERMINATE_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(e) => return Err(RunError::Wait(e.to_string())),
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Drains one output pipe on a background thread into a bounded buffer.
+/// The thread stops storing at the cap but keeps reading so the pipe
+/// still reaches EOF; `await_grace` bounds how long a run waits for
+/// that EOF, and `finish` never joins a thread that is still blocked.
+#[cfg(windows)]
+struct Reader {
+    handle: Option<JoinHandle<()>>,
+    done: Arc<AtomicBool>,
+    buf: Arc<Mutex<Vec<u8>>>,
+    truncated: Arc<AtomicBool>,
 }
 
 #[cfg(windows)]
-fn drain<R: std::io::Read + Send + 'static>(mut reader: R) -> (thread::JoinHandle<String>, Arc<std::sync::atomic::AtomicBool>) {
-    let truncated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = truncated.clone();
-    let handle = thread::spawn(move || {
-        let mut stored = Vec::with_capacity(4096);
-        let mut buf = [0u8; 4096];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => {
-                    let room = 120usize.saturating_mul(1024).saturating_sub(stored.len());
-                    stored.extend_from_slice(&buf[..count.min(room)]);
-                    if count > room { flag.store(true, Ordering::Relaxed); }
+impl Reader {
+    fn spawn<R: Read + Send + 'static>(mut reader: R) -> Reader {
+        let done = Arc::new(AtomicBool::new(false));
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let truncated = Arc::new(AtomicBool::new(false));
+        let (thread_done, thread_buf, thread_flag) = (done.clone(), buf.clone(), truncated.clone());
+        let handle = thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        let mut stored = thread_buf.lock().unwrap_or_else(|p| p.into_inner());
+                        let room = OUTPUT_LIMIT.saturating_sub(stored.len());
+                        stored.extend_from_slice(&chunk[..count.min(room)]);
+                        if count > room {
+                            thread_flag.store(true, Ordering::Relaxed);
+                        }
+                    }
                 }
             }
+            thread_done.store(true, Ordering::Relaxed);
+        });
+        Reader {
+            handle: Some(handle),
+            done,
+            buf,
+            truncated,
         }
-        String::from_utf8_lossy(&stored).into_owned()
-    });
-    (handle, truncated)
-}
+    }
 
-#[cfg(windows)]
-fn collect(handle: thread::JoinHandle<String>) -> String { handle.join().unwrap_or_else(|_| "[ошибка чтения потока]".into()) }
+    fn await_grace(&self, grace: Duration) {
+        let deadline = Instant::now() + grace;
+        while !self.done.load(Ordering::Relaxed) && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    fn finish(&mut self) -> (String, bool) {
+        if self.done.load(Ordering::Relaxed) {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+        // If the grace expired the thread is still blocked on read;
+        // returning the partial buffer keeps the run bounded. The job
+        // kill above makes this path exceptional.
+        let stored = self.buf.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            String::from_utf8_lossy(&stored).into_owned(),
+            self.truncated.load(Ordering::Relaxed),
+        )
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -215,8 +601,67 @@ mod tests {
     fn writes_powershell_with_utf8_bom() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.ps1");
-        let button = ScriptButton { id: Uuid::new_v4(), name:"Тест".into(), icon:0, color:0, shell:Shell::Powershell, command:"Write-Output 'Привет'".into(), working_dir:".".into(), timeout_seconds:300, confirm:false, cron:None, enabled:true };
+        let button = ScriptButton {
+            id: Uuid::new_v4(),
+            name: "Тест".into(),
+            icon: 0,
+            color: 0,
+            shell: Shell::Powershell,
+            command: "Write-Output 'Привет'".into(),
+            working_dir: ".".into(),
+            timeout_seconds: 300,
+            confirm: false,
+            cron: None,
+            enabled: true,
+        };
         write_script(&path, &button).unwrap();
-        assert!(fs::read(path).unwrap().starts_with(&[0xEF,0xBB,0xBF]));
+        assert!(fs::read(path).unwrap().starts_with(&[0xEF, 0xBB, 0xBF]));
+    }
+
+    // R3: the file lock is the cross-process half of run exclusion; a
+    // second handle (as another process would open) must be rejected
+    // while the first is held and succeed after it is released, which
+    // is also what happens when the holder dies.
+    #[cfg(windows)]
+    #[test]
+    fn run_lock_is_exclusive_per_button_and_released_with_the_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let button = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let held = RunLock::acquire(dir.path(), button).unwrap();
+        // Another button is independent.
+        let independent = RunLock::acquire(dir.path(), other).unwrap();
+        // The same button is busy for a second holder.
+        assert!(matches!(
+            RunLock::acquire(dir.path(), button),
+            Err(RunError::AlreadyRunning)
+        ));
+        drop(independent);
+        drop(held);
+        // Release (or process death) makes a retry possible.
+        RunLock::acquire(dir.path(), button).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_overwrite_an_existing_script_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("taken.ps1");
+        fs::write(&path, b"foreign").unwrap();
+        let button = ScriptButton {
+            id: Uuid::new_v4(),
+            name: "Тест".into(),
+            icon: 0,
+            color: 0,
+            shell: Shell::Powershell,
+            command: "Write-Output 1".into(),
+            working_dir: ".".into(),
+            timeout_seconds: 30,
+            confirm: false,
+            cron: None,
+            enabled: true,
+        };
+        // Exclusive creation must fail and must not touch the file.
+        assert!(write_script(&path, &button).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"foreign");
     }
 }
