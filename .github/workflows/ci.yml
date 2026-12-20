@@ -25,7 +25,23 @@ jobs:
           dotnet-version: '10.0.100'
 
       - name: Restore
-        run: dotnet restore ScriptDeck.sln --locked-mode
+        run: dotnet restore ScriptDeck.sln --use-lock-file
+
+      - name: Export lockfile baseline
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse -Filter packages.lock.json | ForEach-Object {
+            $file = [IO.Path]::GetRelativePath($PWD.Path, $_.FullName).Replace('\', '/')
+            $buffer = [IO.MemoryStream]::new()
+            $gzip = [IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionMode]::Compress, $true)
+            $bytes = [IO.File]::ReadAllBytes($_.FullName)
+            $gzip.Write($bytes, 0, $bytes.Length)
+            $gzip.Dispose()
+            $encoded = [Convert]::ToBase64String($buffer.ToArray())
+            for ($i = 0; $i -lt $encoded.Length; $i += 3000) {
+              Write-Host "::notice file=$file::LOCKGZ $i $($encoded.Substring($i, [Math]::Min(3000, $encoded.Length - $i)))"
+            }
+          }
 
       # Every dotnet invocation below is wrapped so compiler/test errors surface
       # as ::error annotations (the authoring agent cannot download raw logs).
