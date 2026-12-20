@@ -43,8 +43,9 @@ jobs:
           cargo check -p scriptdeck --locked *> cargo-app.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Select-String -Path cargo-app.log -Pattern '(?i)(^error|error:|failed|panic|could not|requires rustc|not found|fatal)' | Select-Object -Last 20 | ForEach-Object { Write-Host "::error title=Tauri compile::$($_.Line -replace '%','%25')" }
-            Get-Content cargo-app.log -Tail 30 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25')" }
+            $details = Select-String -Path cargo-app.log -Pattern '(?i)(error|panicked|missing|required|failed|not found|could not|note:|caused by)' | ForEach-Object { $_.Line } | Select-Object -Last 40
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            Write-Host "::error title=Tauri compile::$message"
             exit $code
           }
           Get-Content cargo-app.log -Tail 25
