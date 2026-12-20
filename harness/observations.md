@@ -15,4 +15,7 @@
 
 ## Verification status
 
-No Rust build or native Windows check was possible in the authoring environment. Record actual CI run SHA and test result here after a Windows workflow is configured and passes.
+- Windows CI on commit `e40dc12` passed `cargo test -p deck-core`, `npm ci`, `npm run build`, and `cargo check -p scriptdeck`; the latter initially required `frontend/dist` to exist before Tauri macro expansion. Rust lint still failed and is being corrected; no release ZIP or native WebDriver/clean-VM acceptance has been run.
+- The current authoring environment has no local Rust toolchain; use Windows CI as the native compile verifier. Cargo.lock is generated in CI but is not yet committed; this must be fixed for reproducible locked builds before release.
+
+Do not claim the whole app is accepted until the latest workflow is green and the portable Windows acceptance matrix in the plan has been exercised.

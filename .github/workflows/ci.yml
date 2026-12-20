@@ -62,7 +62,10 @@ jobs:
           cargo clippy -p deck-core --all-targets --locked -- -D warnings *> cargo-clippy.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Get-Content cargo-clippy.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
+            $details = Get-Content cargo-clippy.log -Tail 80
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Clippy log tail::$message"
             exit $code
           }
           Get-Content cargo-clippy.log -Tail 25
