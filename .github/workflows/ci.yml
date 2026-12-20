@@ -32,11 +32,20 @@ jobs:
           cargo test -p deck-core -p deck-runner -p deck-scheduler --locked *> cargo-test.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
+            Get-Content cargo-test.log -Tail 120 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             Get-Content cargo-test.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
             Select-String -Path cargo-test.log -Pattern '(?i)(^error|error:|failed|panic|could not|requires rustc|not found|fatal)' | Select-Object -Last 20 | ForEach-Object { Write-Host "::error title=Rust failure::$($_.Line -replace '%','%25')" }
             exit $code
           }
           Get-Content cargo-test.log -Tail 25
+      - name: Upload Rust test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-test-log-${{ github.sha }}
+          path: cargo-test.log
+          if-no-files-found: ignore
+          retention-days: 5
       - name: Frontend install
         working-directory: frontend
         run: npm ci
