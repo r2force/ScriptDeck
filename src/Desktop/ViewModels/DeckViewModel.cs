@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using ScriptDeck.Core.Model;
 using ScriptDeck.Core.Storage;
 using ScriptDeck.Desktop.Services;
+using ScriptDeck.Runner;
 
 namespace ScriptDeck.Desktop.ViewModels;
 
@@ -221,6 +222,11 @@ public sealed class DeckViewModel : ObservableObject
         return true;
     }
 
+    /// <summary>Per-button run logs of this session (command, output, exit code).</summary>
+    public RunLog Logs { get; } = new();
+
+    /// <summary>Click on a button: the script starts at once (only the optional confirmation
+    /// from settings comes first). Progress, output and the result go to <see cref="Logs"/>.</summary>
     public async Task RunAsync(ScriptButton button)
     {
         if (ConfirmManualRuns || button.ConfirmRun)
@@ -229,24 +235,48 @@ public sealed class DeckViewModel : ObservableObject
                 return;
         }
 
-        _dialogs.ShowRun(
-            button,
-            RunSource.Manual,
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            outcome =>
+        var workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var cts = new CancellationTokenSource();
+        var entry = Logs.Begin(button, workDir, RunSource.Manual, cts);
+        _toast($"{button.Label}: выполняется…");
+
+        RunOutcome outcome;
+        try
+        {
+            outcome = await ScriptRunner.RunAsync(
+                button, RunSource.Manual, workDir,
+                new Progress<string>(text => entry.SetLiveOutput(text)),
+                cts.Token);
+        }
+        catch (Exception ex)
+        {
+            outcome = new RunOutcome
             {
-                _journal.Record(button, outcome);
-                _toast(outcome.Status switch
-                {
-                    RunStatus.Success => $"{button.Label}: выполнено за {outcome.Duration.TotalSeconds:F1} с",
-                    RunStatus.Cancelled => $"{button.Label}: отменено",
-                    RunStatus.Timeout => $"{button.Label}: превышен тайм-аут",
-                    RunStatus.PolicyBlocked => $"{button.Label}: запрещено политикой ExecutionPolicy",
-                    RunStatus.Rejected => $"{button.Label}: уже выполняется",
-                    _ => $"{button.Label}: ошибка (код {outcome.ExitCode?.ToString() ?? "—"})",
-                });
-            });
+                Status = RunStatus.Error,
+                Error = ex.Message,
+                StartedUtc = entry.StartedLocal.ToUniversalTime(),
+                FinishedUtc = DateTime.UtcNow,
+                Duration = DateTime.UtcNow - entry.StartedLocal.ToUniversalTime(),
+                Source = RunSource.Manual,
+            };
+        }
+
+        // Not disposed on purpose: the log entry may still be asked to Cancel() from the logs window.
+        entry.Complete(outcome);
+        _journal.Record(button, outcome);
+        _toast(outcome.Status switch
+        {
+            RunStatus.Success => $"{button.Label}: выполнено за {outcome.Duration.TotalSeconds:F1} с",
+            RunStatus.Cancelled => $"{button.Label}: отменено",
+            RunStatus.Timeout => $"{button.Label}: превышен тайм-аут",
+            RunStatus.PolicyBlocked => $"{button.Label}: запрещено политикой ExecutionPolicy",
+            RunStatus.Rejected => $"{button.Label}: уже выполняется",
+            _ => $"{button.Label}: ошибка (код {outcome.ExitCode?.ToString() ?? "—"})",
+        });
     }
+
+    /// <summary>Opens the «Логи» window for one button.</summary>
+    public void ShowLogs(ScriptButton button) => _dialogs.ShowLogs(button, Logs);
 
     public void MoveCell(int fromRow, int fromColumn, int toRow, int toColumn)
     {

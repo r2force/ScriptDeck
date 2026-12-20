@@ -47,7 +47,7 @@
                     <Button x:Name="Cell"
                             Tag="{Binding}"
                             Click="Cell_Click"
-                            MouseRightButtonUp="Cell_RightClick"
+                            ContextMenuOpening="Cell_ContextMenuOpening"
                             PreviewMouseLeftButtonDown="Cell_PreviewMouseDown"
                             PreviewMouseMove="Cell_PreviewMouseMove"
                             PreviewMouseLeftButtonUp="Cell_PreviewMouseUp"
@@ -55,6 +55,12 @@
                             DragDrop.Drop="Cell_Drop"
                             DragDrop.DragOver="Cell_DragOver"
                             AutomationProperties.Name="{Binding AutomationName}">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Настройки…" Click="CellSettings_Click" />
+                                <MenuItem Header="Логи…" Click="CellLogs_Click" />
+                            </ContextMenu>
+                        </Button.ContextMenu>
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource KeyTile}">
                                 <Setter Property="Template" Value="{StaticResource KeyTileTemplate}" />

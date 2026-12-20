@@ -42,9 +42,9 @@ public sealed class DialogService : IDialogService
         return window.ShowDialog() == true ? window.Picked : null;
     }
 
-    public void ShowRun(ScriptButton button, RunSource source, string defaultWorkDir, Action<RunOutcome> onFinished)
+    public void ShowLogs(ScriptButton button, RunLog log)
     {
-        var window = new RunWindow(button, source, defaultWorkDir, onFinished) { Owner = _owner };
+        var window = new LogWindow(button, log) { Owner = _owner };
         window.ShowDialog();
     }
 }
