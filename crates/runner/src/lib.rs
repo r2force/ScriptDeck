@@ -149,7 +149,10 @@ fn write_script(path: &Path, button: &ScriptButton) -> Result<(), String> {
     if !path.parent().is_some_and(Path::exists) { return Err("Каталог tmp приложения не создан".into()); }
     let mut file = File::create(path).map_err(|e| e.to_string())?;
     match button.shell {
-        Shell::Powershell => { file.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?; }
+        Shell::Powershell => {
+            file.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
+            file.write_all(b"$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\r\n").map_err(|e| e.to_string())?;
+        }
         Shell::Cmd => { file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n").map_err(|e| e.to_string())?; }
     }
     file.write_all(button.command.as_bytes()).map_err(|e| e.to_string())?;
