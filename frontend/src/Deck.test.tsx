@@ -43,6 +43,13 @@ describe('reported regressions',()=>{
     expect(document.querySelector('.demo i')).not.toHaveClass('service-stopped')
   })
 
+  it('keeps the service indicator yellow when the service is stopped',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>cmd==='service_status'?Promise.resolve({installed:true,running:false}):Promise.resolve({version:1,columns:4,buttons:[]}))
+    await mount(true)
+    await waitFor(()=>expect(document.querySelector('.demo i')).toHaveClass('service-stopped'))
+    expect(document.querySelector('.demo i')).not.toHaveClass('service-running')
+  })
+
   it('refreshes service status while the dashboard is open',async()=>{
     invokeMock.mockImplementation((cmd:string)=>cmd==='service_status'?Promise.resolve({installed:true,running:true}):Promise.resolve({version:1,columns:4,buttons:[]}))
     await mount(true)

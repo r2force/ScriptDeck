@@ -6,16 +6,7 @@ use deck_scheduler::CronExpression;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
-#[cfg(windows)]
-mod windows_service;
-#[cfg(not(windows))]
-mod windows_service {
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct Status { pub installed: bool, pub running: bool }
-    pub fn status() -> Status { Status { installed: false, running: false } }
-    pub fn request_elevation(_: &std::path::Path, _: bool) -> Result<(), String> { Err("Регистрация службы поддерживается только в Windows".into()) }
-}
+use scriptdeck::windows_service;
 
 struct AppState { paths: PortablePaths, runs: Mutex<Vec<RunRecord>> }
 

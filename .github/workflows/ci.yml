@@ -29,7 +29,7 @@ jobs:
       - name: Rust tests
         shell: pwsh
         run: |
-          cargo test -p deck-core -p deck-runner -p deck-scheduler -p scriptdeck --locked *> cargo-test.log
+          cargo test -p deck-core -p deck-runner -p deck-scheduler --locked *> cargo-test.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-test.log -Tail 120 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -43,6 +43,8 @@ jobs:
             exit $code
           }
           Get-Content cargo-test.log -Tail 25
+      - name: Windows service regression tests
+        run: cargo test -p scriptdeck --lib --locked
       - name: Upload Rust test diagnostics
         if: always()
         uses: actions/upload-artifact@v4
