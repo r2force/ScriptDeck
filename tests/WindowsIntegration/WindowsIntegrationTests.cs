@@ -21,9 +21,8 @@ public class WindowsIntegrationTests : IDisposable
     public WindowsIntegrationTests()
     {
         Directory.CreateDirectory(_workDir);
-        // Plan §4: the panel runs scripts with the default policy; tests require
-        // an executable policy so scripts actually run (set to RemoteSigned and
-        // restored per-test by PolicyTests).
+        // Tests run scripts with an executable CurrentUser policy (RemoteSigned); the panel
+        // itself passes -ExecutionPolicy Bypass to its own powershell.exe process.
         PowerShellPolicy.EnsureScriptsExecutable();
     }
 
@@ -140,14 +139,18 @@ public class WindowsIntegrationTests : IDisposable
     // ------------------------------------------------------------- policy
 
     [Fact]
-    public async Task Restricted_Policy_Maps_To_PolicyBlocked()
+    public async Task Restricted_User_Policy_Does_Not_Block_Bypass_Run()
     {
+        // The runner starts powershell.exe with -ExecutionPolicy Bypass (process scope), so a
+        // Restricted CurrentUser policy must not stop the script. A Group Policy-enforced policy
+        // would still block it; CI has none, so this run is expected to succeed.
         var original = PowerShellPolicy.GetEffective();
         PowerShellPolicy.SetCurrentUser("Restricted");
         try
         {
-            var outcome = await RunAsync(Button("Write-Output 'nope'"));
-            Assert.Equal(RunStatus.PolicyBlocked, outcome.Status);
+            var outcome = await RunAsync(Button("Write-Output 'bypass-ok'"));
+            Assert.Equal(RunStatus.Success, outcome.Status);
+            Assert.Contains("bypass-ok", outcome.Output);
         }
         finally
         {

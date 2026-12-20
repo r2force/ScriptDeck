@@ -48,7 +48,7 @@ public partial class RunWindow : Window
         };
 
         InterpreterText.Text = button.Interpreter == InterpreterKind.PowerShell
-            ? "Windows PowerShell 5.1 (powershell.exe, -NoProfile -NonInteractive)"
+            ? "Windows PowerShell 5.1 (powershell.exe, -NoProfile -NonInteractive -ExecutionPolicy Bypass)"
             : "Командная строка (cmd.exe, /d /s /c)";
         WorkDirText.Text = string.IsNullOrWhiteSpace(button.WorkingDirectory) ? workDir : button.WorkingDirectory;
         try

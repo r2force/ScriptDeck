@@ -21,7 +21,7 @@
             <controls:Icon x:Name="HeaderIcon" Width="26" Height="26"
                            DockPanel.Dock="Left" VerticalAlignment="Center" />
             <TextBlock x:Name="HeaderText" FontSize="20" FontWeight="SemiBold"
-                       VerticalAlignment="Center" Margin="12,0,0,0"
+                       VerticalAlignment="Center" Margin="12,0,16,0"
                        TextTrimming="CharacterEllipsis" />
             <Border DockPanel.Dock="Right" Background="#1e3431" CornerRadius="8" Padding="10,4"
                     VerticalAlignment="Center">
@@ -72,7 +72,7 @@
                 <DockPanel Grid.Row="0" Margin="0,0,0,8">
                     <TextBlock Text="Вывод" Style="{StaticResource H2}" FontSize="15" DockPanel.Dock="Left" />
                     <TextBlock x:Name="StatusText" DockPanel.Dock="Right" HorizontalAlignment="Right"
-                               FontSize="13" Foreground="{StaticResource MutedBrush}" />
+                               FontSize="13" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" />
                 </DockPanel>
                 <TextBox Grid.Row="1" x:Name="OutputBox" IsReadOnly="True"
                          FontFamily="Consolas" FontSize="12.5"
@@ -82,18 +82,25 @@
         </Border>
 
         <!-- actions -->
-        <DockPanel Grid.Row="3" Margin="0,14,0,0">
-            <TextBlock x:Name="HintText" DockPanel.Dock="Left" Style="{StaticResource Muted}"
-                       VerticalAlignment="Center" MaxWidth="380" TextTrimming="CharacterEllipsis" />
-            <Button x:Name="CloseButton" DockPanel.Dock="Right" Content="Закрыть"
-                    Style="{StaticResource ToolButton}" Height="40" Margin="10,0,0,0"
-                    IsCancel="True" Click="CloseButton_Click" />
-            <Button x:Name="CancelButton" DockPanel.Dock="Right" Content="Отменить"
-                    Style="{StaticResource DangerButton}" Height="40" Margin="10,0,0,0"
-                    Visibility="Collapsed" Click="CancelButton_Click" />
-            <Button x:Name="RunButton" DockPanel.Dock="Right" Content="Запустить"
-                    Style="{StaticResource PrimaryButton}" Height="40"
-                    Click="RunButton_Click" />
-        </DockPanel>
+        <Grid Grid.Row="3" Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <!-- hint takes the free space; right margin keeps it apart from the buttons -->
+            <TextBlock x:Name="HintText" Grid.Column="0" Style="{StaticResource Muted}"
+                       VerticalAlignment="Center" Margin="0,0,20,0" TextTrimming="CharacterEllipsis" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="RunButton" Content="Запустить"
+                        Style="{StaticResource PrimaryButton}" Height="40" Margin="0,0,10,0"
+                        Click="RunButton_Click" />
+                <Button x:Name="CancelButton" Content="Отменить"
+                        Style="{StaticResource DangerButton}" Height="40" Margin="0,0,10,0"
+                        Visibility="Collapsed" Click="CancelButton_Click" />
+                <Button x:Name="CloseButton" Content="Закрыть"
+                        Style="{StaticResource ToolButton}" Height="40"
+                        IsCancel="True" Click="CloseButton_Click" />
+            </StackPanel>
+        </Grid>
     </Grid>
 </Window>
