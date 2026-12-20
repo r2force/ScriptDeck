@@ -6,7 +6,7 @@ Portable Windows x64 script dashboard — Rust + Tauri 2 + React. The product pl
 
 ## Intended portable layout
 
-Extract the eventual `ScriptDeck-win-x64.zip` to a user-writable folder and run `ScriptDeck.exe` as a standard user. Application-owned configuration, images, scripts, logs, SQLite and WebView2 profile must remain beside the executable. The current scaffold derives `config`, `data`, `images`, `scripts`, `log` and `tmp` from the executable folder and fails on write denial rather than silently moving data elsewhere.
+Extract the eventual `ScriptDeck-win-x64.zip` to a user-writable folder and run `ScriptDeck.exe` as a standard user. Application-owned configuration, images, scripts, logs, SQLite and WebView2 profile must remain beside the executable. The current Tauri shell creates `config`, `data`, `images`, `scripts`, `log` and `tmp` beside the executable and fails on write denial. However, the demo UI still uses browser `localStorage` and the WebView2 profile has not yet been proven portable; the data-location requirements are not fully met.
 
 The intended package has no service, UAC elevation, installer, or autostart. Schedules run only while the app is running. Windows PowerShell 5.1 and cmd are system dependencies. WebView2 Fixed Version bundling and clean-machine support are pending; no offline launch claim is made yet.
 
@@ -15,13 +15,16 @@ The intended package has no service, UAC elevation, installer, or autostart. Sch
 Requirements: stable Rust (rustfmt and clippy), Node.js as specified by the frontend lockfile, and on Windows the Tauri prerequisites plus WebView2 runtime.
 
 ```sh
-cargo fmt --all -- --check
-cargo test --workspace --locked
+cargo generate-lockfile       # required while Cargo.lock is not committed
+cargo fmt --all
+cargo test -p deck-core --locked
 cd frontend
 npm ci
 npm run build
 cd ..
-npm run tauri:build  # Windows: builds the native EXE (no installer)
+cargo check -p scriptdeck --locked
+cargo clippy -p deck-core --all-targets --locked -- -D warnings
+npm run tauri:build           # Windows: builds the native EXE (no installer)
 ```
 
 Windows-native build and package acceptance are not available in every environment. See [`AGENTS.md`](AGENTS.md), [`harness/README.md`](harness/README.md), and [`harness/observations.md`](harness/observations.md) for verified status and gaps.

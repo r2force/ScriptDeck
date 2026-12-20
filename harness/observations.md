@@ -17,7 +17,9 @@
 
 - Windows CI on commit `e40dc12` passed `cargo test -p deck-core`, `npm ci`, `npm run build`, and `cargo check -p scriptdeck`; the latter initially required `frontend/dist` to exist before Tauri macro expansion. Commit `ca60af0` passed all these plus `cargo clippy -p deck-core --all-targets -- -D warnings`.
 - Tauri's build CLI must run from repository root, while npm dependencies live in `frontend/`; root scripts use `npm exec --prefix frontend -- tauri ...`. Starting the CLI from `frontend/` made it fail to find the Tauri project.
-- CI now also performs a release EXE build and Windows launch/portable-folder smoke test. Await/verify the resulting run before claiming those checks passed. There is still no portable ZIP or native WebDriver/clean-VM acceptance.
+- Windows workflow run `50621672060` on commit `f2b57c7` passed: frontend `npm ci` + production build, four `deck-core` tests, Tauri `cargo check`, Release EXE build (`tauri build --no-bundle`), launch for 8 seconds, portable-folder creation, and core Clippy. This verifies build and basic process startup, not app features or packaging.
+- No portable ZIP, WebView2 Fixed Version staging, WebdriverIO/E2E interaction, script execution, schedule, persistence-through-UI, or clean-VM acceptance has been implemented/run. The UI is still explicitly demo-only.
+- CI currently generates `Cargo.lock` transiently (and uploads it); it is not committed. Make the lockfile reproducible in source before considering release.
 - The current authoring environment has no local Rust toolchain; use Windows CI as the native compile verifier. Cargo.lock is generated in CI but is not yet committed; this must be fixed for reproducible locked builds before release.
 
 Do not claim the whole app is accepted until the latest workflow is green and the portable Windows acceptance matrix in the plan has been exercised.
