@@ -13,6 +13,10 @@ deck-core = { path = "../crates/deck-core" }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = ["tray-icon"] }
 
+[[bin]]
+name = "ScriptDeck"
+path = "src/main.rs"
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]

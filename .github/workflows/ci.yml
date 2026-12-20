@@ -56,6 +56,25 @@ jobs:
             exit $code
           }
           Get-Content cargo-app.log -Tail 25
+      - name: Build release executable with Tauri
+        run: npm exec --prefix frontend -- tauri build --no-bundle
+      - name: Windows launch smoke test
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'target/release/ScriptDeck.exe'
+          if (-not (Test-Path $exe)) { throw "Release executable not found: $exe" }
+          $process = Start-Process -FilePath $exe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $process.Refresh()
+            if ($process.HasExited) { throw "ScriptDeck exited during startup with code $($process.ExitCode)" }
+            foreach ($dir in @('config','data','images','scripts','log','tmp')) {
+              if (-not (Test-Path (Join-Path (Split-Path $exe) $dir))) { throw "Portable data directory missing: $dir" }
+            }
+            Write-Host 'ScriptDeck.exe remained alive after launch and initialized portable folders.'
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
       - name: Rust lint
         shell: pwsh
         run: |

@@ -1,26 +1,35 @@
 # Recipes
 
-## Rust workspace
+## Windows development build
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+Run from repository root, with stable Rust + rustfmt/clippy and Node 22 installed:
+
+```powershell
+cargo generate-lockfile       # only before Cargo.lock is committed/after dependency edits
+cargo fmt --all
+cargo test -p deck-core --locked
+cd frontend
+npm ci
+npm run build
+cd ..
+cargo check -p scriptdeck --locked
+cargo clippy -p deck-core --all-targets --locked -- -D warnings
+npm run tauri:build           # Release EXE, --no-bundle; run from repository root
 ```
 
-Run from repository root. Regenerate `Cargo.lock` after changing dependencies, review it, then commit it. Windows-only APIs must have non-Windows test guards so domain tests can run cross-platform.
+Tauri's CLI must start at repository root so it discovers `src-tauri/tauri.conf.json`; frontend commands are routed to `frontend/`. The config requires `frontend/dist`, so build the frontend before cargo checking the Tauri binary. Windows-only APIs require Windows checks; this project is currently Windows-first.
 
-## Frontend
+## Frontend only
 
 ```sh
 cd frontend
 npm ci
 npm run build
-npm test
+npm audit
 ```
 
-The mock's `localStorage` data is demo content; production must call constrained Tauri commands and handle typed errors/loading states.
+The mock's browser `localStorage` content is demo data, not the native deck store or execution history.
 
-## Windows portable package (not yet implemented)
+## Windows smoke and release acceptance
 
-Package on `windows-2025` from a clean staging directory. Build the Tauri app without installer bundling, stage the pinned WebView2 Fixed Version runtime, app licenses, and required support files; generate sorted SHA256SUMS from the allowlist; ZIP once; extract into a fresh directory and run smoke/E2E. Do not publish until clean-VM portable checks in `plan/rust/public/ScriptDeck-plan.md` have passed. Never commit staging artifacts or runtime binaries.
+CI builds `target/release/ScriptDeck.exe` and smoke-launches it. This is only a process-start/portable-folder check, not a complete UI or security acceptance. The portable ZIP is not implemented yet. Before release, stage a pinned WebView2 Fixed Version runtime and reviewed licenses, generate sorted SHA256SUMS from an allowlist, ZIP once, extract into a fresh directory and run WebdriverIO/E2E on clean VMs as specified in `plan/rust/public/ScriptDeck-plan.md`. Never commit staging artifacts or runtime binaries.

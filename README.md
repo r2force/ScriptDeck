@@ -20,6 +20,8 @@ cargo test --workspace --locked
 cd frontend
 npm ci
 npm run build
+cd ..
+npm run tauri:build  # Windows: builds the native EXE (no installer)
 ```
 
 Windows-native build and package acceptance are not available in every environment. See [`AGENTS.md`](AGENTS.md), [`harness/README.md`](harness/README.md), and [`harness/observations.md`](harness/observations.md) for verified status and gaps.
