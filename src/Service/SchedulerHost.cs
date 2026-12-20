@@ -109,37 +109,30 @@ public sealed class SchedulerHost : IDisposable
             Enqueue(b, RunSource.Logon, occurrence);
     }
 
-    private void LoopAsync(CancellationToken ct)
+    private async Task LoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            try
-            {
-                Tick();
-            }
-            catch (Exception ex)
-            {
-                ServiceLogger.Error("Ошибка хода планировщика", ex);
-            }
-
-            try
-            {
-                Task.Delay(TickInterval, ct).GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
+            try { Tick(); }
+            catch (Exception ex) { ServiceLogger.Error("Ошибка хода планировщика", ex); }
+            await Task.Delay(TickInterval, _clock, ct);
         }
     }
+
+    private readonly TimeProvider _clock;
+    private DateTimeOffset? _previousTick;
+
+    public SchedulerHost(TimeProvider? clock = null) => _clock = clock ?? TimeProvider.System;
 
     private DateTime _nextPurgeUtc;
 
     private void Tick()
     {
         var defs = _definitions.Load();
-        var now = DateTimeOffset.Now;
-        var zone = TimeZoneInfo.Local;
+        var now = _clock.GetUtcNow();
+        var zone = _clock.LocalTimeZone;
+        var movedBack = _previousTick is { } previous && now < previous;
+        _previousTick = now;
         if (now.UtcDateTime >= _nextPurgeUtc)
         {
             _state?.PurgeExpiredSafe();
@@ -159,7 +152,7 @@ public sealed class SchedulerHost : IDisposable
                 if (!CronHelper.TryValidate(button.Cron, out _, out var cron) || cron is null)
                     continue;
 
-                if (!_nextCron.TryGetValue(button.Id, out var cached) ||
+                if (!_nextCron.TryGetValue(button.Id, out var cached) || movedBack ||
                     cached.Expression != button.Cron || cached.Version != button.DefinitionVersion || cached.Zone != zone.Id)
                 {
                     var next = cron.GetNextOccurrence(now, zone);
@@ -177,7 +170,7 @@ public sealed class SchedulerHost : IDisposable
                 // (plan §7): the next occurrence is always computed after "now".
                 var after = cron.GetNextOccurrence(now, zone);
                 _nextCron[button.Id] = (cached.Expression, cached.Version, cached.Zone, after);
-                _state?.SetScheduleState(button.Id, occurrence.UtcDateTime, after?.UtcDateTime, button.DefinitionVersion);
+                _state?.SetScheduleState(button.Id, null, after?.UtcDateTime, button.DefinitionVersion);
 
                 if (now - occurrence < TickInterval + TickInterval)
                     Enqueue(button, RunSource.Cron, occurrence.UtcDateTime.ToString("O"));
@@ -236,6 +229,14 @@ public sealed class SchedulerHost : IDisposable
         if (_state is null)
             return;
 
+        var latest = _definitions.Load().Buttons.FirstOrDefault(b => b.Id == item.Button.Id);
+        if (latest is null || latest.DefinitionVersion != item.Button.DefinitionVersion ||
+            latest.Trigger != item.Button.Trigger || latest.Cron != item.Button.Cron || latest.Script != item.Button.Script)
+        {
+            _state.MarkReservation(item.ReservationKey, "superseded");
+            ServiceLogger.Info($"Отменено устаревшее задание: {item.Button.Label}");
+            return;
+        }
         var runId = _state.BeginRun(item.Button, item.Source);
         ServiceLogger.Info($"Запуск: {item.Button.Label} ({item.Source})");
 

@@ -25,7 +25,7 @@ public sealed class ServiceStateStore : IDisposable
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        _connectionString = new SqliteConnectionStringBuilder { DataSource = path }.ToString();
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = path, DefaultTimeout = 5 }.ToString();
         using var connection = Open();
         using (var pragma = connection.CreateCommand())
         {
@@ -95,14 +95,20 @@ public sealed class ServiceStateStore : IDisposable
         cmd.CommandText =
             """
             INSERT INTO runs (button_id, button_label, source, status, started_utc)
-            VALUES ($id, $label, $source, 'Running', $started);
-            SELECT last_insert_rowid();
+            VALUES ($id, $label, $source, 'Running', $started)
+            RETURNING id;
             """;
         cmd.Parameters.AddWithValue("$id", button.Id.ToString());
         cmd.Parameters.AddWithValue("$label", button.Label);
         cmd.Parameters.AddWithValue("$source", source.ToString());
         cmd.Parameters.AddWithValue("$started", DateTime.UtcNow.ToString("O"));
-        return Convert.ToInt64(cmd.ExecuteScalar());
+        var id = Convert.ToInt64(cmd.ExecuteScalar());
+        if (source == RunSource.Cron)
+        {
+            cmd.CommandText = "UPDATE schedule_state SET last_fire_utc = $started WHERE task_id = $id;";
+            cmd.ExecuteNonQuery();
+        }
+        return id;
     }
 
     public void FinishRun(long id, RunOutcome outcome)
@@ -184,7 +190,7 @@ public sealed class ServiceStateStore : IDisposable
             INSERT INTO schedule_state (task_id, last_fire_utc, next_fire_utc, definition_version)
             VALUES ($id, $last, $next, $ver)
             ON CONFLICT(task_id) DO UPDATE SET
-                last_fire_utc = excluded.last_fire_utc,
+                last_fire_utc = COALESCE(excluded.last_fire_utc, schedule_state.last_fire_utc),
                 next_fire_utc = excluded.next_fire_utc,
                 definition_version = excluded.definition_version;
             """;
