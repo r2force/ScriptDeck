@@ -293,43 +293,67 @@ public static class Installer
         if (!ServiceExists())
             throw new InstallException("Служба не установлена — публиковать расписания рано.");
 
-        var sid = envelope.PublisherSid;
-        if (string.IsNullOrWhiteSpace(sid))
-        {
-            sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value ?? string.Empty;
-        }
-
-        if (string.IsNullOrWhiteSpace(sid))
-            throw new InstallException("Не удалось определить SID публикатора.");
-
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var sid = new System.Security.Principal.SecurityIdentifier(
+            string.IsNullOrWhiteSpace(envelope.PublisherSid)
+                ? identity.User?.Value ?? throw new InstallException("Не удалось определить SID публикатора.")
+                : envelope.PublisherSid).Value;
         var doc = DefinitionExport.Build(envelope.Deck);
-        var json = DefinitionExport.Serialize(doc);
-
-        Directory.CreateDirectory(DataPaths.ProgramRoot);
-        var tmp = DataPaths.DefinitionsFile + ".tmp";
-        File.WriteAllText(tmp, json, new UTF8Encoding(false));
-        if (File.Exists(DataPaths.DefinitionsFile))
-            File.Replace(tmp, DataPaths.DefinitionsFile, null, ignoreMetadataErrors: true);
-        else
-            File.Move(tmp, DataPaths.DefinitionsFile);
-
-        new PublisherInfo
+        var publisher = new PublisherInfo
         {
             Sid = sid,
-            Name = string.IsNullOrWhiteSpace(envelope.PublisherName)
-                ? System.Security.Principal.WindowsIdentity.GetCurrent().Name
-                : envelope.PublisherName,
+            Name = string.IsNullOrWhiteSpace(envelope.PublisherName) ? identity.Name : envelope.PublisherName,
             PublishedUtc = DateTime.UtcNow,
-        }.Save();
-
-        // definitions.json / publisher.json: admins+SYSTEM full, publisher read-only,
-        // service read-only — nobody in Users can rewrite approved tasks (plan §6).
-        foreach (var file in new[] { DataPaths.DefinitionsFile, DataPaths.PublisherFile })
+        };
+        Directory.CreateDirectory(DataPaths.ProgramRoot);
+        var suffix = Guid.NewGuid().ToString("N");
+        var files = new[]
         {
-            RunIcacls(
-                $"\"{file}\" /inheritance:r " +
-                "/grant:r \"*S-1-5-18:F\" \"*S-1-5-32-544:F\" " +
-                $"\"*{sid}:R\" \"{ServiceNames.VirtualAccount}:R\"");
+            (Target: DataPaths.PublisherFile, Text: System.Text.Json.JsonSerializer.Serialize(publisher, DeckStore.JsonOptions)),
+            (Target: DataPaths.DefinitionsFile, Text: DefinitionExport.Serialize(doc)),
+        }.Select(f => (f.Target, f.Text, Stage: f.Target + ".new-" + suffix, Backup: f.Target + ".bak-" + suffix)).ToArray();
+        var committed = new List<(string Target, string Backup)>();
+        try
+        {
+            foreach (var f in files)
+            {
+                File.WriteAllText(f.Stage, f.Text, new UTF8Encoding(false));
+                RunIcacls($"\"{f.Stage}\" /inheritance:r /grant:r " +
+                    $"\"*S-1-5-18:F\" \"*S-1-5-32-544:F\" \"*{sid}:R\" \"{ServiceNames.VirtualAccount}:R\"");
+            }
+            foreach (var f in files)
+            {
+                // Move, rather than Replace, so a previous publisher's explicit ACL is not inherited.
+                if (File.Exists(f.Target))
+                    File.Move(f.Target, f.Backup);
+                committed.Add((f.Target, f.Backup));
+                File.Move(f.Stage, f.Target);
+            }
+        }
+        catch
+        {
+            foreach (var f in committed.AsEnumerable().Reverse())
+            {
+                File.Delete(f.Target);
+                if (File.Exists(f.Backup))
+                    File.Move(f.Backup, f.Target);
+            }
+            throw;
+        }
+        finally
+        {
+            foreach (var f in files)
+            {
+                try { File.Delete(f.Stage); }
+                catch (IOException ex) { log(ex.Message); }
+                catch (UnauthorizedAccessException ex) { log(ex.Message); }
+            }
+        }
+        foreach (var f in files)
+        {
+            try { File.Delete(f.Backup); }
+            catch (IOException ex) { log(ex.Message); }
+            catch (UnauthorizedAccessException ex) { log(ex.Message); }
         }
 
         log($"Опубликовано фоновых заданий: {doc.Buttons.Count}.");

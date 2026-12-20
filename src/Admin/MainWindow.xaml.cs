@@ -162,8 +162,13 @@ public partial class MainWindow : Window
                 File.ReadAllText(pendingPath), DeckStore.JsonOptions)
                 ?? throw new InstallException("Пустой файл публикации.");
 
+            var incoming = _envelope.Deck.Buttons.Where(b => b.Trigger != TriggerKind.Manual).ToList();
+            var current = new DeckStore(DataPaths.DefinitionsFile).Load();
+            var removed = current.Document.Buttons.Count(old => incoming.All(task => task.Id != old.Id));
             var items = new List<string>();
-            foreach (var b in _envelope.Deck.Buttons.Where(b => b.Trigger != TriggerKind.Manual))
+            if (removed > 0)
+                items.Add($"Будет удалено опубликованных заданий: {removed}.");
+            foreach (var b in incoming)
             {
                 var trigger = ButtonValidator.TriggerChoices.First(c => c.Value == b.Trigger).Title;
                 var schedule = b.Trigger == TriggerKind.Cron
@@ -183,7 +188,7 @@ public partial class MainWindow : Window
 
             PublishList.ItemsSource = items;
             PublishPanel.Visibility = Visibility.Visible;
-            Log($"Публикация: получено заданий — {items.Count}.");
+            Log($"Публикация: получено заданий — {incoming.Count}.");
         }
         catch (Exception ex)
         {

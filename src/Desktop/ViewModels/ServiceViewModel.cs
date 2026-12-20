@@ -1,3 +1,4 @@
+using ScriptDeck.Core.Ipc;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -24,6 +25,8 @@ public sealed class ServiceViewModel : ObservableObject
     private readonly Action<string> _toast;
     private ServiceDisplayState _state = ServiceDisplayState.Unknown;
     private bool _busy;
+    private bool _schedulerReady;
+    private bool _refreshing;
 
     public ServiceViewModel(Action<string> toast)
     {
@@ -75,7 +78,7 @@ public sealed class ServiceViewModel : ObservableObject
     public string StateText => State switch
     {
         ServiceDisplayState.NotInstalled => "Служба не установлена",
-        ServiceDisplayState.Running => "Служба активна",
+        ServiceDisplayState.Running => _schedulerReady ? "Планировщик готов" : "SCM: запущена · планировщик недоступен",
         ServiceDisplayState.Stopped => "Служба остановлена",
         ServiceDisplayState.Starting => "Служба запускается",
         ServiceDisplayState.Stopping => "Служба останавливается",
@@ -84,7 +87,7 @@ public sealed class ServiceViewModel : ObservableObject
 
     public string PillText => State switch
     {
-        ServiceDisplayState.Running => "Служба активна",
+        ServiceDisplayState.Running => _schedulerReady ? "Планировщик готов" : "SCM: запущена · планировщик недоступен",
         ServiceDisplayState.Stopped => "Служба остановлена",
         ServiceDisplayState.NotInstalled => "Служба не установлена",
         _ => "Служба: ?",
@@ -112,9 +115,26 @@ public sealed class ServiceViewModel : ObservableObject
         }
     }
 
-    public void Refresh()
+    public async void Refresh()
     {
-        State = ServiceAdminController.QueryState();
+        if (_refreshing)
+            return;
+        _refreshing = true;
+        try
+        {
+            var result = await Task.Run(() =>
+            {
+                var state = ServiceAdminController.QueryState();
+                var ready = state == ServiceDisplayState.Running &&
+                    StatusPipeClient.Query(PipeProtocol.CmdReady)?.ServiceState == "running";
+                return (state, ready);
+            });
+            _schedulerReady = result.ready;
+            State = result.state;
+            OnPropertyChanged(nameof(StateText));
+            OnPropertyChanged(nameof(PillText));
+        }
+        finally { _refreshing = false; }
     }
 
     private void RunOp(string op)
