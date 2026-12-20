@@ -36,7 +36,7 @@ export default function Deck(){
  {menu&&<button className="veil" aria-label="Закрыть меню" onClick={close}/>}
  <div className="rail"><button className="wordmark" onClick={()=>navigate(0)}><span><Terminal size={24} strokeWidth={2.7}/></span>ScriptDeck</button>
  {pages.map((name,i)=>{const Icon=symbols[i];return <button className={'railLink '+(page===i?'chosen':'')} key={name} onClick={()=>navigate(i)}><Icon size={20}/>{name}</button>})}
- <div className="railEnd"><a className="railLink" href="#plan"><BookOpen size={18}/>План разработки</a><button className="railLink" onClick={saveHtml}><Download size={18}/>Скачать макет</button><div className="demo"><i/>Демо-режим<span>v1.0</span></div></div></div>
+ <div className="railEnd"><a className="railLink" href="#plan"><BookOpen size={18}/>План разработки</a><button className="railLink" onClick={saveHtml}><Download size={18}/>Скачать макет</button><div className="demo"><i/>{nativeApp?'Локальный режим':'Демо-режим'}<span>v1.0</span></div></div></div>
  <div className="surface"><div className="topline"><button className="hamb" onClick={()=>toggle(true)}><Menu/></button><h1>{page?pages[page]:'Панель скриптов'}</h1>
  {page===0&&<><button className="control" onClick={()=>setEdit(!edit)}>{edit?<Check/>:<SlidersHorizontal/>}{edit?'Готово':'Настроить'}</button><button className="control gold" onClick={add} disabled={items.length>=64}><Plus/>Новая кнопка</button></>}
  {page===2&&<select aria-label="Статус" value={filter} onChange={e=>filterBy(e.target.value)}>{['Все','Успешно','Ошибка','Отменено'].map(x=><option key={x}>{x}</option>)}</select>}</div>

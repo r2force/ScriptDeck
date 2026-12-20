@@ -9,6 +9,8 @@ permissions:
 jobs:
   checks:
     runs-on: windows-2025
+    env:
+      CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
