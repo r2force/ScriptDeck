@@ -17,7 +17,6 @@ public interface IDialogService
 
     ScriptButton? PickButton(IReadOnlyList<ScriptButton> candidates, string title);
 
-    /// <summary>Show the run window (contents, interpreter, folder and account are disclosed
-    /// before the run starts — plan §4) and report the outcome when it finishes.</summary>
-    void ShowRun(ScriptButton button, RunSource source, string defaultWorkDir, Action<RunOutcome> onFinished);
+    /// <summary>Open the «Логи» window: the runs of one button (command, output, exit code).</summary>
+    void ShowLogs(ScriptButton button, RunLog log);
 }

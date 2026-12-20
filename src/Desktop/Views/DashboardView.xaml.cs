@@ -41,12 +41,28 @@ public partial class DashboardView : UserControl
         await Deck.ActivateAsync(cell);
     }
 
-    private void Cell_RightClick(object sender, MouseButtonEventArgs e)
+    /// <summary>Right-click on a button opens its menu (settings, logs). On an empty slot there is
+    /// nothing to show, so the right-click opens the editor for a new button instead.</summary>
+    private void Cell_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        e.Handled = true;
         var cell = CellOf(sender);
-        if (cell is not null)
+        if (cell is null || !cell.IsEmpty)
+            return;
+
+        e.Handled = true; // no menu for an empty slot
+        Deck?.EditViaContextMenu(cell);
+    }
+
+    private void CellSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (CellOf(sender) is { IsEmpty: false } cell)
             Deck?.EditViaContextMenu(cell);
+    }
+
+    private void CellLogs_Click(object sender, RoutedEventArgs e)
+    {
+        if (CellOf(sender)?.Button is { } button)
+            Deck?.ShowLogs(button);
     }
 
     // ---- drag & drop reordering (edit mode only) --------------------------
