@@ -7,7 +7,8 @@
 //! Stopped. Status goes through the typed adapter in `service_ops`, so
 //! a failed query is never reported as an absent service.
 
-use crate::service_ops::{self, InstallLayout, Status, Tool, ToolOutput, Waits, SERVICE_NAME};
+use crate::service_ops::{self, InstallLayout, Tool, ToolOutput, Waits, SERVICE_NAME};
+pub use crate::service_ops::Status;
 use deck_core::load_deck;
 use deck_runner::RunManager;
 use deck_scheduler::dispatch::{Dispatcher, StartedRun};

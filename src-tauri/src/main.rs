@@ -33,6 +33,7 @@ fn get_runs(state: tauri::State<'_, AppState>) -> Result<Vec<RunSummary>, String
         .as_ref()
         .map_err(|error| error.clone())?
         .list(200)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
