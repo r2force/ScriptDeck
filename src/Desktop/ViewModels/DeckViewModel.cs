@@ -88,9 +88,10 @@ public sealed class DeckViewModel : ObservableObject
         {
             if (_store.IsReadOnly || _doc.Settings.ConfirmManualRuns == value)
                 return;
-            _doc.Settings.ConfirmManualRuns = value;
-            Save();
-            OnPropertyChanged();
+            var candidate = CloneDocument();
+            candidate.Settings.ConfirmManualRuns = value;
+            if (Commit(candidate))
+                OnPropertyChanged();
         }
     }
 
@@ -110,12 +111,6 @@ public sealed class DeckViewModel : ObservableObject
             Cells.Add(new KeyCellViewModel(
                 this, cells[i], i / _doc.Columns, i % _doc.Columns, i, IsEditMode));
         }
-    }
-
-    private void Save()
-    {
-        _store.Save(_doc);
-        DeckChanged?.Invoke();
     }
 
     /// <summary>Click on a cell: add / edit (in edit mode) / run.</summary>
@@ -167,6 +162,8 @@ public sealed class DeckViewModel : ObservableObject
             candidate.Buttons.Add(result.Saved);
             if (Commit(candidate))
                 _toast("Кнопка сохранена");
+            else
+                RemoveFailedImage(result.Saved.ImageFile, null);
         }
     }
 
@@ -184,6 +181,7 @@ public sealed class DeckViewModel : ObservableObject
         var copy = candidate.Buttons.SingleOrDefault(b => b.Id == button.Id);
         if (copy is null)
             return;
+        var originalImage = copy.ImageFile;
         var result = _dialogs.EditKey(copy, isNew: false, presetTrigger: presetTrigger);
         if (result is null || (!result.Deleted && result.Saved is null))
             return;
@@ -191,6 +189,17 @@ public sealed class DeckViewModel : ObservableObject
             candidate.Buttons.Remove(copy);
         if (Commit(candidate))
             _toast(result.Deleted ? "Кнопка удалена" : "Кнопка сохранена");
+        else if (!result.Deleted)
+            RemoveFailedImage(copy.ImageFile, originalImage);
+    }
+
+    private static void RemoveFailedImage(string? image, string? original)
+    {
+        if (image is null || image == original || !Guid.TryParseExact(Path.GetFileNameWithoutExtension(image), "N", out _))
+            return;
+        try { File.Delete(Path.Combine(DataPaths.ImagesDir, Path.GetFileName(image))); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private DeckDocument CloneDocument() => JsonSerializer.Deserialize<DeckDocument>(
@@ -243,9 +252,9 @@ public sealed class DeckViewModel : ObservableObject
     {
         if (_store.IsReadOnly)
             return;
-        DeckOps.MoveCell(_doc, fromRow, fromColumn, toRow, toColumn);
-        Save();
-        RebuildCells();
+        var candidate = CloneDocument();
+        DeckOps.MoveCell(candidate, fromRow, fromColumn, toRow, toColumn);
+        Commit(candidate);
     }
 
     public async Task OpenSizeDialogAsync()
@@ -256,10 +265,10 @@ public sealed class DeckViewModel : ObservableObject
         if (picked is null)
             return;
 
-        DeckOps.SetGridSize(_doc, picked.Value.Columns, picked.Value.Rows);
-        Save();
-        RebuildCells();
-        _toast($"Размер сетки: {GridSizeText} · скрытые кнопки сохранены");
+        var candidate = CloneDocument();
+        DeckOps.SetGridSize(candidate, picked.Value.Columns, picked.Value.Rows);
+        if (Commit(candidate))
+            _toast($"Размер сетки: {GridSizeText} · скрытые кнопки сохранены");
         await Task.CompletedTask;
     }
 
@@ -268,11 +277,12 @@ public sealed class DeckViewModel : ObservableObject
         if (_store.IsReadOnly || !_dialogs.Confirm("Сбросить панель?", "Все изменения кнопок будут потеряны.", "Сбросить"))
             return;
 
-        _doc = SampleDeck.Create();
-        Save();
-        IsEditMode = false;
-        RebuildCells();
-        _toast("Панель сброшена к примерам");
+        if (Commit(SampleDeck.Create()))
+        {
+            IsEditMode = false;
+            OnPropertyChanged(nameof(ConfirmManualRuns));
+            _toast("Панель сброшена к примерам");
+        }
     }
 
     /// <summary>Re-read the deck from disk (used after external changes; currently a no-op hook).</summary>

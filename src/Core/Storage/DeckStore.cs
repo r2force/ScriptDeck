@@ -95,28 +95,28 @@ public sealed class DeckStore
             Directory.CreateDirectory(dir);
 
         var json = JsonSerializer.Serialize(doc, JsonOptions);
-        var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-        if (File.Exists(_path))
+        var tmp = _path + $".{Guid.NewGuid():N}.tmp";
+        try
         {
-            if (_corruptPreserved)
+            File.WriteAllText(tmp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            if (File.Exists(_path))
             {
-                // Never destroy the broken original: move it aside, then write the fresh file.
-                var quarantine = $"{_path}.corrupt-{DateTime.UtcNow:yyyyMMddHHmmssfff}";
-                File.Move(_path, quarantine);
+                var backup = _corruptPreserved
+                    ? $"{_path}.corrupt-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}"
+                    : _path + ".bak";
+                File.Replace(tmp, _path, backup, ignoreMetadataErrors: true);
                 _corruptPreserved = false;
-                File.Move(tmp, _path);
             }
             else
             {
-                var backup = _path + ".bak";
-                File.Replace(tmp, _path, backup, ignoreMetadataErrors: true);
+                File.Move(tmp, _path);
             }
         }
-        else
+        finally
         {
-            File.Move(tmp, _path);
+            try { File.Delete(tmp); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
