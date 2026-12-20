@@ -35,6 +35,12 @@ jobs:
             exit $code
           }
           Get-Content cargo-test.log -Tail 25
+      - name: Frontend install
+        working-directory: frontend
+        run: npm ci
+      - name: Frontend typecheck and build
+        working-directory: frontend
+        run: npm run build
       - name: Tauri application compile check
         shell: pwsh
         env:
@@ -60,12 +66,6 @@ jobs:
             exit $code
           }
           Get-Content cargo-clippy.log -Tail 25
-      - name: Frontend install
-        working-directory: frontend
-        run: npm ci
-      - name: Frontend typecheck and build
-        working-directory: frontend
-        run: npm run build
       - name: Upload lockfile
         if: always()
         uses: actions/upload-artifact@v4
