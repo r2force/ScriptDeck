@@ -263,8 +263,7 @@ public sealed class SchedulerHost : IDisposable
                 output: null,
                 cancellationToken: ct);
 
-            _state.FinishRun(runId, outcome);
-            _state.MarkReservation(item.ReservationKey, outcome.Status.ToString());
+            _state.FinishRun(runId, outcome, item.ReservationKey);
             ServiceLogger.Info($"Готово: {item.Button.Label} → {outcome.Status} за {outcome.Duration.TotalSeconds:F1} с");
         }
         catch (Exception ex)
@@ -280,8 +279,7 @@ public sealed class SchedulerHost : IDisposable
                     FinishedUtc = DateTime.UtcNow,
                     Duration = TimeSpan.Zero,
                     Source = item.Source,
-                });
-                _state.MarkReservation(item.ReservationKey, "error");
+                }, item.ReservationKey);
             }
             catch
             {

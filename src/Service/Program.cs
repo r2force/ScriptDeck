@@ -63,8 +63,7 @@ public static class Program
                 {
                     Source = RunSource.Startup, Status = RunStatus.Failed, StartedUtc = now,
                     FinishedUtc = now, ExitCode = i, Error = "smoke-private-output",
-                });
-                state.MarkReservation(key, "failed");
+                }, key);
             });
             var rows = state.GetRecent(20, firstPublisher);
             if (rows.Count != 10 || rows.Any(run => run.ExitCode is not { } code || code % 2 != 0 ||

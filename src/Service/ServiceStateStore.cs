@@ -169,10 +169,12 @@ public sealed class ServiceStateStore : IDisposable
         return id;
     }
 
-    public void FinishRun(long id, RunOutcome outcome)
+    public void FinishRun(long id, RunOutcome outcome, string? reservationKey = null)
     {
         using var connection = Open();
+        using var transaction = connection.BeginTransaction();
         using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText =
             """
             UPDATE runs SET
@@ -190,6 +192,13 @@ public sealed class ServiceStateStore : IDisposable
         cmd.Parameters.AddWithValue("$error", outcome.Error is null ? (object)DBNull.Value : outcome.Status.ToString());
         cmd.Parameters.AddWithValue("$id", id);
         cmd.ExecuteNonQuery();
+        if (reservationKey is not null)
+        {
+            cmd.CommandText = "UPDATE dedup SET outcome = $status WHERE key = $key;";
+            cmd.Parameters.AddWithValue("$key", reservationKey);
+            cmd.ExecuteNonQuery();
+        }
+        transaction.Commit();
     }
 
     /// <summary>Called when the service stops with a run still marked Running — mark interrupted.</summary>
