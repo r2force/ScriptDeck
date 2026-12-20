@@ -64,15 +64,24 @@ public sealed class ServiceStateStore : IDisposable
                 task_id            TEXT PRIMARY KEY,
                 last_fire_utc      TEXT,
                 next_fire_utc      TEXT,
-                definition_version INTEGER NOT NULL DEFAULT 1
+                definition_version INTEGER NOT NULL DEFAULT 1,
+                zone               TEXT,
+                active             INTEGER NOT NULL DEFAULT 1
             );
             """;
         cmd.ExecuteNonQuery();
-        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'publisher_sid';";
-        if (Convert.ToInt32(cmd.ExecuteScalar()) == 0)
+        EnsureColumn("runs", "publisher_sid", "TEXT");
+        EnsureColumn("schedule_state", "zone", "TEXT");
+        EnsureColumn("schedule_state", "active", "INTEGER NOT NULL DEFAULT 1");
+
+        void EnsureColumn(string table, string column, string type)
         {
-            cmd.CommandText = "ALTER TABLE runs ADD COLUMN publisher_sid TEXT;";
-            cmd.ExecuteNonQuery();
+            cmd.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}';";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 0)
+            {
+                cmd.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {type};";
+                cmd.ExecuteNonQuery();
+            }
         }
     }
 
@@ -231,23 +240,35 @@ public sealed class ServiceStateStore : IDisposable
         return list;
     }
 
-    public void SetScheduleState(Guid taskId, DateTime? lastFireUtc, DateTime? nextFireUtc, int definitionVersion)
+    public void SetScheduleState(Guid taskId, DateTime? lastFireUtc, DateTime? nextFireUtc, int definitionVersion, string? zone = null)
     {
         using var connection = Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
-            INSERT INTO schedule_state (task_id, last_fire_utc, next_fire_utc, definition_version)
-            VALUES ($id, $last, $next, $ver)
+            INSERT INTO schedule_state (task_id, last_fire_utc, next_fire_utc, definition_version, zone, active)
+            VALUES ($id, $last, $next, $ver, $zone, 1)
             ON CONFLICT(task_id) DO UPDATE SET
                 last_fire_utc = COALESCE(excluded.last_fire_utc, schedule_state.last_fire_utc),
                 next_fire_utc = excluded.next_fire_utc,
-                definition_version = excluded.definition_version;
+                definition_version = excluded.definition_version,
+                zone = excluded.zone,
+                active = 1;
             """;
         cmd.Parameters.AddWithValue("$id", taskId.ToString());
         cmd.Parameters.AddWithValue("$last", lastFireUtc?.ToUniversalTime().ToString("O") ?? (object)DBNull.Value);
         cmd.Parameters.AddWithValue("$next", nextFireUtc?.ToUniversalTime().ToString("O") ?? (object)DBNull.Value);
         cmd.Parameters.AddWithValue("$ver", definitionVersion);
+        cmd.Parameters.AddWithValue("$zone", zone ?? (object)DBNull.Value);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeactivateSchedule(Guid taskId)
+    {
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "UPDATE schedule_state SET active = 0, next_fire_utc = NULL WHERE task_id = $id;";
+        cmd.Parameters.AddWithValue("$id", taskId.ToString());
         cmd.ExecuteNonQuery();
     }
 
@@ -255,7 +276,7 @@ public sealed class ServiceStateStore : IDisposable
     {
         using var connection = Open();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT next_fire_utc FROM schedule_state WHERE task_id = $id;";
+        cmd.CommandText = "SELECT next_fire_utc FROM schedule_state WHERE task_id = $id AND active = 1;";
         cmd.Parameters.AddWithValue("$id", taskId.ToString());
         var value = cmd.ExecuteScalar();
         if (value is null or DBNull)

@@ -147,7 +147,10 @@ public sealed class SchedulerHost : IDisposable
         {
             var known = scheduled.Select(b => b.Id).ToHashSet();
             foreach (var stale in _nextCron.Keys.Where(id => !known.Contains(id)).ToList())
+            {
+                _state?.DeactivateSchedule(stale);
                 _nextCron.Remove(stale);
+            }
 
             foreach (var button in scheduled)
             {
@@ -159,7 +162,7 @@ public sealed class SchedulerHost : IDisposable
                 {
                     var next = cron.GetNextOccurrence(now, zone);
                     _nextCron[button.Id] = (button.Cron!, button.DefinitionVersion, zone.Id, next);
-                    _state?.SetScheduleState(button.Id, null, next?.UtcDateTime, button.DefinitionVersion);
+                    _state?.SetScheduleState(button.Id, null, next?.UtcDateTime, button.DefinitionVersion, zone.Id);
                     continue;
                 }
 
@@ -172,7 +175,7 @@ public sealed class SchedulerHost : IDisposable
                 // (plan §7): the next occurrence is always computed after "now".
                 var after = cron.GetNextOccurrence(now, zone);
                 _nextCron[button.Id] = (cached.Expression, cached.Version, cached.Zone, after);
-                _state?.SetScheduleState(button.Id, null, after?.UtcDateTime, button.DefinitionVersion);
+                _state?.SetScheduleState(button.Id, null, after?.UtcDateTime, button.DefinitionVersion, zone.Id);
 
                 if (OccurrencePolicy.ShouldDispatch(occurrence, now, TickInterval + TickInterval))
                     Enqueue(button, RunSource.Cron, occurrence.UtcDateTime.ToString("O"));
