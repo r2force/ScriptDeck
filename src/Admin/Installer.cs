@@ -99,8 +99,16 @@ public static class Installer
         log($"Целостность пакета подтверждена: проверено файлов — {count}.");
     }
 
+    private static FileStream AcquireOperation()
+    {
+        var lockPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ScriptDeck.Admin.lock");
+        try { return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException ex) { throw new InstallException($"Не удалось получить блокировку Admin: {ex.Message}"); }
+    }
+
     public static void Install(string packageRoot, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (ServiceExists())
             throw new InstallException("Служба уже установлена. Используйте «Обновить».");
 
@@ -109,15 +117,25 @@ public static class Installer
         var serviceSrc = Path.Combine(packageRoot, "Service");
         var adminSrc = Path.Combine(packageRoot, "Admin");
         var programDataExisted = Directory.Exists(DataPaths.ProgramRoot);
+        var programFilesExisted = Directory.Exists(DataPaths.ProgramFilesRoot);
+        var suffix = $".previous-{Guid.NewGuid():N}";
+        var backups = new List<(string Original, string Backup)>();
+        var touched = new List<string>();
 
         var created = false;
         try
         {
             log($"Копирование в {DataPaths.ProgramFilesRoot} …");
-            CopyDir(serviceSrc, DataPaths.InstalledServiceDir);
-            CopyDir(adminSrc, DataPaths.InstalledAdminDir);
-            CopyOptional(Path.Combine(packageRoot, "SHA256SUMS.txt"),
-                Path.Combine(DataPaths.ProgramFilesRoot, "SHA256SUMS.txt"));
+            foreach (var (source, target) in new[] { (serviceSrc, DataPaths.InstalledServiceDir), (adminSrc, DataPaths.InstalledAdminDir) })
+            {
+                if (Directory.Exists(target))
+                {
+                    Directory.Move(target, target + suffix);
+                    backups.Add((target, target + suffix));
+                }
+                touched.Add(target);
+                CopyDir(source, target);
+            }
             log("Регистрация службы …");
             CreateService(() => created = true);
             log("Настройка прав доступа (icacls) …");
@@ -141,15 +159,41 @@ public static class Installer
         catch (Exception ex)
         {
             log($"Откат установки: {ex.Message}");
-            TryRollbackInstall(programDataExisted, created);
-            throw new InstallException($"Установка не удалась и была откачена: {ex.Message}");
+            try
+            {
+                if (created)
+                {
+                    StopAndWait();
+                    DeleteServiceWithWait();
+                }
+                foreach (var target in touched)
+                    if (Directory.Exists(target))
+                        Directory.Delete(target, recursive: true);
+                foreach (var (target, backup) in backups)
+                    Directory.Move(backup, target);
+                if (!programFilesExisted)
+                    TryRemoveEmpty(DataPaths.ProgramFilesRoot);
+                if (!programDataExisted && Directory.Exists(DataPaths.ProgramRoot))
+                    Directory.Delete(DataPaths.ProgramRoot, recursive: true);
+            }
+            catch (Exception rollback)
+            {
+                throw new InstallException($"Установка не удалась: {ex.Message}. Откат не завершён: {rollback.Message}");
+            }
+            throw new InstallException($"Установка не удалась, файлы восстановлены: {ex.Message}");
         }
 
+        foreach (var (_, backup) in backups)
+        {
+            try { Directory.Delete(backup, recursive: true); }
+            catch (Exception ex) { log($"Не удалось очистить резервный каталог: {ex.Message}"); }
+        }
         log("Служба установлена и запущена.");
     }
 
     public static void Update(string packageRoot, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена. Сначала выполните установку.");
 
@@ -230,6 +274,7 @@ public static class Installer
 
     public static void StartService(Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена.");
         log("Запуск службы …");
@@ -239,6 +284,7 @@ public static class Installer
 
     public static void StopService(Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена.");
         log("Остановка службы …");
@@ -248,6 +294,7 @@ public static class Installer
 
     public static void Uninstall(bool deleteData, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена.");
 
@@ -290,6 +337,7 @@ public static class Installer
 
     public static void Publish(PublishEnvelope envelope, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена — публиковать расписания рано.");
 
@@ -451,7 +499,12 @@ public static class Installer
         {
             var service = OpenServiceW(scm, ServiceNames.ServiceName, ServiceAllAccess);
             if (service == IntPtr.Zero)
-                return; // already gone
+            {
+                var error = Marshal.GetLastWin32Error();
+                if (error == 1060)
+                    return;
+                throw new Win32Exception(error, "OpenService failed");
+            }
 
             try
             {
@@ -475,49 +528,11 @@ public static class Installer
         // Wait until the SCM drops the marked-for-delete record (all handles closed).
         for (var i = 0; i < 20; i++)
         {
-            if (!ServiceExists())
-                return;
+            try { if (!ServiceExists()) return; }
+            catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 1072 }) { }
             Thread.Sleep(250);
         }
-    }
-
-    private static void TryRollbackInstall(bool programDataExisted, bool created)
-    {
-        try
-        {
-            if (created)
-            {
-                StopAndWait();
-                DeleteServiceWithWait();
-            }
-        }
-        catch
-        {
-            // best effort
-        }
-
-        try
-        {
-            if (Directory.Exists(DataPaths.ProgramFilesRoot))
-                Directory.Delete(DataPaths.ProgramFilesRoot, recursive: true);
-        }
-        catch
-        {
-            // best effort
-        }
-
-        if (!programDataExisted)
-        {
-            try
-            {
-                if (Directory.Exists(DataPaths.ProgramRoot))
-                    Directory.Delete(DataPaths.ProgramRoot, recursive: true);
-            }
-            catch
-            {
-                // best effort
-            }
-        }
+        throw new InstallException("SCM не завершил удаление службы за отведённое время.");
     }
 
     private static void CopyDir(string source, string target)
