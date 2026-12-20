@@ -24,10 +24,12 @@ public static class ServiceAdminController
             {
                 ServiceControllerStatus.Running => ServiceDisplayState.Running,
                 ServiceControllerStatus.Stopped => ServiceDisplayState.Stopped,
+                ServiceControllerStatus.StartPending => ServiceDisplayState.Starting,
+                ServiceControllerStatus.StopPending => ServiceDisplayState.Stopping,
                 _ => ServiceDisplayState.Unknown,
             };
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 1060 })
         {
             return ServiceDisplayState.NotInstalled;
         }
@@ -37,7 +39,21 @@ public static class ServiceAdminController
         }
     }
 
-    public static bool IsInstalled() => QueryState() != ServiceDisplayState.NotInstalled;
+    public static string? QueryConfiguredAccount()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                $@"SYSTEM\CurrentControlSet\Services\{ServiceNames.ServiceName}");
+            return key?.GetValue("ObjectName") as string;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            return null;
+        }
+    }
+
+    public static bool IsInstalled() => QueryState() is ServiceDisplayState.Running or ServiceDisplayState.Stopped;
 
     public static bool IsInstalledLocation() =>
         AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
@@ -45,21 +61,27 @@ public static class ServiceAdminController
 
     /// <summary>Prefer the Admin next to this Desktop (matching package version), then the
     /// installed copy in Program Files.</summary>
-    public static string? FindAdminExe()
-    {
-        var sibling = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Admin", "ScriptDeck.Admin.exe"));
-        if (File.Exists(sibling))
-            return sibling;
+    public static string PackageRoot => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
 
+    public static string? FindAdminExe(bool fromPackage = false)
+    {
         var installed = Path.Combine(DataPaths.InstalledAdminDir, "ScriptDeck.Admin.exe");
-        return File.Exists(installed) ? installed : null;
+        if (!fromPackage && File.Exists(installed))
+            return installed;
+        var sibling = Path.Combine(PackageRoot, "Admin", "ScriptDeck.Admin.exe");
+        return File.Exists(sibling) ? sibling : null;
     }
 
     /// <summary>Launch elevated Admin with the given arguments; returns its exit code
     /// (-1 when the user cancelled the UAC prompt).</summary>
-    public static int RunAdmin(string arguments)
+    public static int RunAdmin(string arguments) => RunAdminAsync(arguments).GetAwaiter().GetResult();
+
+    public static async Task<int> RunAdminAsync(string arguments)
     {
-        var exe = FindAdminExe()
+        var fromPackage = arguments is "install" or "update";
+        if (fromPackage)
+            PackageValidator.Verify(PackageRoot);
+        var exe = FindAdminExe(fromPackage)
             ?? throw new InvalidOperationException(
                 "ScriptDeck.Admin.exe не найден. Распакуйте пакет целиком (Desktop, Service, Admin рядом).");
 
@@ -75,7 +97,7 @@ public static class ServiceAdminController
         {
             using var process = Process.Start(psi)
                 ?? throw new InvalidOperationException("Не удалось запустить Admin.");
-            process.WaitForExit();
+            await process.WaitForExitAsync().ConfigureAwait(false);
             return process.ExitCode;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)

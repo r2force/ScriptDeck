@@ -83,6 +83,7 @@ public partial class RunWindow : Window
         _running = true;
         RunButton.IsEnabled = false;
         RunButton.Visibility = Visibility.Collapsed;
+        CancelButton.IsEnabled = true;
         CancelButton.Visibility = Visibility.Visible;
         StatusText.Text = "Выполняется…";
         StatusText.Foreground = FindResource("MutedBrush") as Brush ?? Brushes.Gray;
@@ -109,9 +110,16 @@ public partial class RunWindow : Window
             };
         }
 
-        _running = false;
-        _onFinished(_outcome);
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
+            _running = false;
+        }
+
         ShowResult(_outcome);
+        try { _onFinished(_outcome); }
+        catch (Exception) { HintText.Text += " · Не удалось записать историю"; }
 
         if (_closeAfterRun)
             Close();
@@ -147,8 +155,8 @@ public partial class RunWindow : Window
 
         StatusText.Text = text;
         StatusText.Foreground = brush;
-        HintText.Text = outcome.Status == RunStatus.PolicyBlocked
-            ? outcome.Error ?? string.Empty
+        HintText.Text = !string.IsNullOrEmpty(outcome.Error)
+            ? outcome.Error
             : $"Выполнено за {outcome.Duration.TotalSeconds:0.0} с";
     }
 

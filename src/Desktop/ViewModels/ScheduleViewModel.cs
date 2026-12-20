@@ -78,6 +78,8 @@ public sealed class ScheduleViewModel : ObservableObject
     private readonly IDialogService _dialogs;
     private readonly Action<string> _toast;
     private bool _isInSync;
+    private bool _syncUnavailable;
+    private bool _serviceInstalled;
     private int _scheduledCount;
 
     public ScheduleViewModel(DeckViewModel deck, IDialogService dialogs, Action<string> toast)
@@ -86,8 +88,9 @@ public sealed class ScheduleViewModel : ObservableObject
         _dialogs = dialogs;
         _toast = toast;
 
+        _deck.DeckChanged += Refresh;
         RefreshCommand = new RelayCommand(Refresh);
-        PublishCommand = new RelayCommand(Publish, () => ServiceAdminController.IsInstalled());
+        PublishCommand = new AsyncRelayCommand(PublishAsync, () => ServiceInstalled);
         AddCommand = new RelayCommand(AddSchedule);
         EditRowCommand = new RelayCommand<ScheduleRowViewModel>(row =>
         {
@@ -121,13 +124,13 @@ public sealed class ScheduleViewModel : ObservableObject
         private set => SetProperty(ref _scheduledCount, value);
     }
 
-    public string SyncText => ServiceAdminController.IsInstalled()
-        ? IsInSync
-            ? "Расписания опубликованы и совпадают с панелью"
-            : "Есть несинхронизированные изменения"
-        : "Служба не установлена — фоновых заданий нет";
+    public string SyncText => !ServiceInstalled
+        ? "Служба не установлена или недоступна"
+        : _syncUnavailable
+            ? "Не удалось проверить опубликованную копию"
+            : IsInSync ? "Расписания опубликованы и совпадают с панелью" : "Есть несинхронизированные изменения";
 
-    public bool ServiceInstalled => ServiceAdminController.IsInstalled();
+    public bool ServiceInstalled => _serviceInstalled;
 
     public void Refresh()
     {
@@ -136,6 +139,7 @@ public sealed class ScheduleViewModel : ObservableObject
             Rows.Add(new ScheduleRowViewModel(b, _deck.Document));
 
         ScheduledCount = Rows.Count;
+        _serviceInstalled = ServiceAdminController.IsInstalled();
         IsInSync = ComputeInSync();
         OnPropertyChanged(nameof(SyncText));
         OnPropertyChanged(nameof(ServiceInstalled));
@@ -144,28 +148,25 @@ public sealed class ScheduleViewModel : ObservableObject
 
     private bool ComputeInSync()
     {
+        _syncUnavailable = false;
         try
         {
-            if (!File.Exists(DataPaths.DefinitionsFile))
-                return false;
             var published = File.ReadAllText(DataPaths.DefinitionsFile);
             return DefinitionExport.IsInSync(_deck.Document, published);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
+            _syncUnavailable = true;
             return false;
         }
     }
 
-    private void Publish()
+    private async Task PublishAsync()
     {
+        string? pending = null;
         try
         {
-            var identity = WindowsIdentity.GetCurrent();
+            using var identity = WindowsIdentity.GetCurrent();
             var envelope = new PublishEnvelope
             {
                 Deck = _deck.Document,
@@ -174,19 +175,27 @@ public sealed class ScheduleViewModel : ObservableObject
             };
 
             Directory.CreateDirectory(DataPaths.LocalRoot);
-            var pending = DataPaths.PendingPublishFile;
+            pending = Path.Combine(DataPaths.LocalRoot, $"publish-{Guid.NewGuid():N}.json");
             File.WriteAllText(
                 pending,
                 System.Text.Json.JsonSerializer.Serialize(envelope, DeckStore.JsonOptions),
                 new UTF8Encoding(false));
 
-            var exit = ServiceAdminController.RunAdmin($"publish \"{pending}\"");
+            var exit = await Task.Run(() => ServiceAdminController.RunAdminAsync($"publish \"{pending}\""));
             Refresh();
-            _toast(exit == 0 ? "Расписания опубликованы" : $"Публикация не выполнена (код {exit})");
+            _toast(exit switch { 0 => "Расписания опубликованы", -1 => "Отменено в UAC", 2 => "Публикация отменена", _ => $"Публикация не выполнена (код {exit})" });
         }
         catch (Exception ex)
         {
             _toast($"Публикация: {ex.Message}");
+        }
+        finally
+        {
+            if (pending is not null)
+            {
+                try { File.Delete(pending); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
     }
 
@@ -203,11 +212,6 @@ public sealed class ScheduleViewModel : ObservableObject
         if (picked is null)
             return;
 
-        var result = _dialogs.EditKey(picked, isNew: false, presetTrigger: TriggerKind.Cron);
-        if (result?.Saved is not null)
-        {
-            _toast("Расписание сохранено — не забудьте опубликовать");
-            Refresh();
-        }
+        _deck.EditButton(picked, TriggerKind.Cron);
     }
 }

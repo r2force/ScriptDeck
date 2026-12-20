@@ -2,96 +2,99 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:ScriptDeck.Desktop.Controls">
-    <StackPanel>
-        <TextBlock Text="Служба" Style="{StaticResource H1}" />
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+            <TextBlock Text="Служба" Style="{StaticResource H1}" />
 
-        <!-- state card -->
-        <Border Style="{StaticResource Panel}" Margin="0,0,0,16">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Border Grid.Column="0" Width="44" Height="44" CornerRadius="12"
-                        Background="#1e3431" VerticalAlignment="Top">
-                    <controls:Icon Kind="Server" Width="22" Height="22"
-                                   Foreground="{StaticResource MintBrush}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Border>
-                <StackPanel Grid.Column="1" Margin="16,0,0,0">
-                    <TextBlock Text="{Binding Service.StateText}" FontSize="17" FontWeight="SemiBold" />
-                    <TextBlock Style="{StaticResource Muted}" Margin="0,5,0,0" FontSize="13"
-                               Text="{Binding Service.AccountText}" />
-                    <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0" FontSize="13"
-                               Text="{Binding Service.AccountHint}" />
-                </StackPanel>
-                <Button Grid.Column="2" Style="{StaticResource ToolButton}" Height="36"
-                        Command="{Binding Service.RefreshCommand}" ToolTip="Обновить состояние">
-                    <controls:Icon Kind="RefreshCw" Width="16" Height="16" />
-                </Button>
-            </Grid>
-        </Border>
-
-        <!-- operations (all elevated through Admin.exe) -->
-        <Border Style="{StaticResource Panel}" Margin="0,0,0,16">
-            <StackPanel>
-                <TextBlock Text="Управление" Style="{StaticResource H2}" Margin="0,0,0,12" />
-                <TextBlock Style="{StaticResource Body}" FontSize="13" Margin="0,0,0,12"
-                           Text="Операции выполняет отдельный инструмент ScriptDeck.Admin.exe с запросом UAC. Основное окно прав администратора не получает." />
-                <WrapPanel>
-                    <Button Content="Установить" Style="{StaticResource ToolButton}" Margin="0,0,10,10"
-                            Command="{Binding Service.InstallCommand}" />
-                    <Button Content="Обновить" Style="{StaticResource ToolButton}" Margin="0,0,10,10"
-                            Command="{Binding Service.UpdateCommand}" />
-                    <Button Content="Запустить" Style="{StaticResource PrimaryButton}" Margin="0,0,10,10"
-                            Command="{Binding Service.StartCommand}" />
-                    <Button Content="Остановить" Style="{StaticResource ToolButton}" Margin="0,0,10,10"
-                            Command="{Binding Service.StopCommand}" />
-                    <Button Content="Удалить службу" Style="{StaticResource DangerButton}" Margin="0,0,10,10"
-                            Command="{Binding Service.UninstallCommand}" />
-                </WrapPanel>
-                <TextBlock Style="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap"
-                           Text="{Binding Service.PackageLocationText}" />
-            </StackPanel>
-        </Border>
-
-        <!-- paths / scope -->
-        <Border Style="{StaticResource Panel}">
-            <StackPanel>
-                <TextBlock Text="Где что лежит" Style="{StaticResource H2}" Margin="0,0,0,12" />
+            <!-- state card -->
+            <Border Style="{StaticResource Panel}" Margin="0,0,0,16">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition />
-                        <RowDefinition />
-                        <RowDefinition />
-                    </Grid.RowDefinitions>
-
-                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Опубликованные задания:"
-                               Style="{StaticResource Muted}" Margin="0,3,12,3" />
-                    <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource Mono}"
-                               Margin="0,3" TextWrapping="Wrap"
-                               Text="{Binding Service.DataPathText}" />
-
-                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Панель пользователя:"
-                               Style="{StaticResource Muted}" Margin="0,3,12,3" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource Mono}"
-                               Margin="0,3" TextWrapping="Wrap"
-                               Text="{Binding Settings.DataFolderText}" />
-
-                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Учётная запись:"
-                               Style="{StaticResource Muted}" Margin="0,3,12,3" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource Mono}"
-                               Margin="0,3" TextWrapping="Wrap"
-                               Text="{Binding Service.AccountText}" />
+                    <Border Grid.Column="0" Width="44" Height="44" CornerRadius="12"
+                            Background="#1e3431" VerticalAlignment="Top">
+                        <controls:Icon Kind="Server" Width="22" Height="22"
+                                       Foreground="{StaticResource MintBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="16,0,0,0">
+                        <TextBlock Text="{Binding Service.StateText}" FontSize="17" FontWeight="SemiBold" />
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,5,0,0" FontSize="13"
+                                   Text="{Binding Service.AccountText}" />
+                        <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0" FontSize="13"
+                                   Text="{Binding Service.AccountHint}" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Style="{StaticResource ToolButton}" Height="36"
+                            Command="{Binding Service.RefreshCommand}" ToolTip="Обновить состояние">
+                        <controls:Icon Kind="RefreshCw" Width="16" Height="16" />
+                    </Button>
                 </Grid>
-                <TextBlock Style="{StaticResource Body}" FontSize="13" Margin="0,12,0,0"
-                           Text="Служба никогда не исполняет пользовательский файл панели: только копию из ProgramData, опубликованную администратором. Ручной режим работает всегда, даже когда служба остановлена." />
-            </StackPanel>
-        </Border>
-    </StackPanel>
+            </Border>
+
+            <!-- operations (all elevated through Admin.exe) -->
+            <Border Style="{StaticResource Panel}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Управление" Style="{StaticResource H2}" Margin="0,0,0,12" />
+                    <TextBlock Style="{StaticResource Body}" FontSize="13" Margin="0,0,0,12"
+                               Text="Операции выполняет отдельный инструмент ScriptDeck.Admin.exe с запросом UAC. Основное окно прав администратора не получает." />
+                    <WrapPanel>
+                        <Button Content="Установить" Style="{StaticResource ToolButton}" Margin="0,0,10,10"
+                                AutomationProperties.AutomationId="InstallService"
+                                Command="{Binding Service.InstallCommand}" />
+                        <Button Content="Обновить" Style="{StaticResource ToolButton}" Margin="0,0,10,10"
+                                Command="{Binding Service.UpdateCommand}" />
+                        <Button Content="Запустить" Style="{StaticResource PrimaryButton}" Margin="0,0,10,10"
+                                Command="{Binding Service.StartCommand}" />
+                        <Button Content="Остановить" Style="{StaticResource ToolButton}" Margin="0,0,10,10"
+                                Command="{Binding Service.StopCommand}" />
+                        <Button Content="Удалить службу" Style="{StaticResource DangerButton}" Margin="0,0,10,10"
+                                Command="{Binding Service.UninstallCommand}" />
+                    </WrapPanel>
+                    <TextBlock Style="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap"
+                               Text="{Binding Service.PackageLocationText}" />
+                </StackPanel>
+            </Border>
+
+            <!-- paths / scope -->
+            <Border Style="{StaticResource Panel}">
+                <StackPanel>
+                    <TextBlock Text="Где что лежит" Style="{StaticResource H2}" Margin="0,0,0,12" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition />
+                            <RowDefinition />
+                            <RowDefinition />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Опубликованные задания:"
+                                   Style="{StaticResource Muted}" Margin="0,3,12,3" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource Mono}"
+                                   Margin="0,3" TextWrapping="Wrap"
+                                   Text="{Binding Service.DataPathText}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Панель пользователя:"
+                                   Style="{StaticResource Muted}" Margin="0,3,12,3" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource Mono}"
+                                   Margin="0,3" TextWrapping="Wrap"
+                                   Text="{Binding Settings.DataFolderText}" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Учётная запись:"
+                                   Style="{StaticResource Muted}" Margin="0,3,12,3" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource Mono}"
+                                   Margin="0,3" TextWrapping="Wrap"
+                                   Text="{Binding Service.AccountText}" />
+                    </Grid>
+                    <TextBlock Style="{StaticResource Body}" FontSize="13" Margin="0,12,0,0"
+                               Text="Служба никогда не исполняет пользовательский файл панели: только копию из ProgramData, опубликованную администратором. Ручной режим работает всегда, даже когда служба остановлена." />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
 </UserControl>

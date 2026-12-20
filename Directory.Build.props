@@ -18,12 +18,7 @@
     <Company>ScriptDeck</Company>
     <Copyright>ScriptDeck contributors</Copyright>
     <RepositoryType>git</RepositoryType>
-    <!--
-      packages.lock.json (RestorePackagesWithLockFile plus CI locked-mode restore) is
-      intentionally deferred: the authoring sandbox has no access to nuget.org, so lock
-      files cannot be generated here. See harness/observations.md for the follow-up recipe.
-    -->
-    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 
 </Project>

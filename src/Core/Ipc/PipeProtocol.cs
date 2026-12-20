@@ -15,6 +15,7 @@ public static class PipeProtocol
     /// <summary>Hard message size limit (plan §6: "ограничить размер сообщений").</summary>
     public const int MaxMessageBytes = 64 * 1024;
 
+    public const string CmdReady = "ready";
     public const string CmdStatus = "status";
     public const string CmdHistory = "history";
 

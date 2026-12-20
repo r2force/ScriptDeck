@@ -43,6 +43,7 @@ public sealed class HistoryStore : IDisposable
                 exit_code   INTEGER,
                 error       TEXT
             );
+            UPDATE runs SET error = status WHERE error IS NOT NULL AND error <> status;
             CREATE INDEX IF NOT EXISTS ix_runs_started ON runs(started_utc);
             """;
         cmd.ExecuteNonQuery();
@@ -83,7 +84,7 @@ public sealed class HistoryStore : IDisposable
             FinishedUtc = outcome.FinishedUtc,
             DurationMs = (long)outcome.Duration.TotalMilliseconds,
             ExitCode = outcome.ExitCode,
-            Error = Truncate(outcome.Error, 2000),
+            Error = outcome.Error is null ? null : outcome.Status.ToString(),
         });
     }
 

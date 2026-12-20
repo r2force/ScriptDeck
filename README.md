@@ -27,7 +27,9 @@
 
 ## Системные требования
 
-- Windows 10 (1809+) или Windows 11, x64.
+- Целевые ОС: Windows 11 x64 и Windows 10 22H2 x64. Поддержку Windows 10 1809+ не заявляем. Приёмка на чистых VM с фиксацией сборок ОС ещё не завершена.
+- Обычная поддержка Windows 10 22H2 завершилась 14 октября 2025 г.; для получения обновлений безопасности требуется действующее покрытие ESU. Self-contained пакет нужно пересобирать и перевыпускать при обновлениях безопасности встроенного .NET.
+- В v1 служба работает только под виртуальной учётной записью; запуск при выходе из сеанса отложен.
 - Для служебной части: права администратора при установке/публикации.
 - .NET 10 SDK — только для сборки из исходников; готовый артефайл самодостаточен.
 
@@ -37,7 +39,7 @@
 
 1. Откройте вкладку **Actions → CI** выбранного коммита.
 2. Скачайте артефакт `ScriptDeck-win-x64-<короткий sha>` (ZIP, self-contained, win-x64).
-3. Распакуйте в любую папку и запустите `ScriptDeck.exe`.
+3. Распакуйте в любую папку и запустите `ScriptDeck/Desktop/ScriptDeck.exe`.
    Рядом лежат `ScriptDeck.Service.exe`, `ScriptDeck.Admin.exe` и `SHA256SUMS.txt`
    (проверка целостности: `Get-FileHash -Algorithm SHA256`).
 
@@ -57,9 +59,7 @@ dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release
 Самодостаточный релиз:
 
 ```powershell
-dotnet publish src/Desktop/Desktop.csproj  -c Release -r win-x64 --self-contained true -o staging/ScriptDeck
-dotnet publish src/Service/Service.csproj  -c Release -r win-x64 --self-contained true -o staging/ScriptDeck
-dotnet publish src/Admin/Admin.csproj      -c Release -r win-x64 --self-contained true -o staging/ScriptDeck
+./build/Pack.ps1 -Smoke
 ```
 
 Тег `v*` запускает workflow `release.yml` и прикрепляет `ScriptDeck-win-x64.zip`
@@ -88,8 +88,11 @@ dotnet publish src/Admin/Admin.csproj      -c Release -r win-x64 --self-containe
 | `C:\Program Files\ScriptDeck\` | `ScriptDeck.Service.exe`, `ScriptDeck.Admin.exe` |
 
 Хранилище панели пишется атомарно (временный файл + `File.Replace`) с резервной
-копией; повреждённый файл сохраняется как `deck.json.corrupt-<время>` и панель
-поднимается на примере, не затирая данные молча.
+копией `deck.json.bak`. При первом запуске сетка пустая; примеры можно загрузить в настройках. При повреждении JSON открывается пустая панель, а первое успешное сохранение переносит исходный файл в `deck.json.corrupt-*`. Для восстановления закройте приложение и скопируйте `deck.json.bak` в `deck.json`, предварительно сохранив текущий файл.
+
+## Подпись релизного пакета
+
+Production workflow требует `SCRIPTDECK_PUBLISHER_THUMBPRINT` и соответствующий доверенный сертификат подписи кода с закрытым ключом в хранилище `CurrentUser\My` Windows runner. Ключ и сертификат не хранятся в репозитории. Сборка привязывается к отпечатку издателя и проверяет Authenticode-каталог и его содержимое перед установкой и обновлением. Пакеты из PR CI предназначены для разработки: они проверяют состав и контрольные суммы, но не удостоверяют издателя.
 
 ## Лицензия
 

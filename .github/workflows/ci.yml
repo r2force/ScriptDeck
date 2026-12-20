@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      production:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ jobs:
   build-and-test:
     name: build / test / package
     runs-on: windows-2025
+    environment: ${{ inputs.production && 'release' || null }}
 
     steps:
       # ---------------------------------------------------------------- setup
@@ -25,7 +31,7 @@ jobs:
           dotnet-version: '10.0.100'
 
       - name: Restore
-        run: dotnet restore ScriptDeck.sln
+        run: dotnet restore ScriptDeck.sln --locked-mode
 
       # Every dotnet invocation below is wrapped so compiler/test errors surface
       # as ::error annotations (the authoring agent cannot download raw logs).
@@ -142,63 +148,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # -------------------------------------------------------- publish+smoke
-      - name: Publish self-contained win-x64
+      - name: Package and smoke from ZIP
         shell: pwsh
+        env:
+          SCRIPTDECK_PRODUCTION: ${{ inputs.production }}
+          ScriptDeckPublisherThumbprint: ${{ inputs.production && vars.SCRIPTDECK_PUBLISHER_THUMBPRINT || '' }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $out = 'staging/ScriptDeck'
-          foreach ($proj in 'src/Desktop/Desktop.csproj', 'src/Service/Service.csproj', 'src/Admin/Admin.csproj') {
-            & dotnet publish $proj -c Release -r win-x64 --self-contained true -o $out 2>&1 |
-              ForEach-Object {
-                $line = "$_"
-                Write-Host $line
-                if ($line -match 'error (CS|MSB|NETSDK|NU)\d+') { Write-Host "::error::$line" }
-              }
-            if ($LASTEXITCODE -ne 0) { throw "publish failed: $proj ($LASTEXITCODE)" }
+          if ($env:SCRIPTDECK_PRODUCTION -eq 'true') {
+            ./build/Pack.ps1 -Smoke -RequireSignature
+          } else {
+            ./build/Pack.ps1 -Smoke
           }
 
-      - name: Smoke — Service and Desktop
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $out = & 'staging/ScriptDeck/ScriptDeck.Service.exe' --smoke 2>&1 | ForEach-Object { "$_" }
-          $out | ForEach-Object { Write-Host $_ }
-          if ($LASTEXITCODE -ne 0) {
-            ($out -join '%0A') | ForEach-Object { Write-Host "::error::service --smoke output: $_" }
-            Write-Host "::error::service --smoke failed: $LASTEXITCODE"
-            exit 1
-          }
-
-          $out = & 'staging/ScriptDeck/ScriptDeck.exe' --smoke 2>&1 | ForEach-Object { "$_" }
-          $out | ForEach-Object { Write-Host $_ }
-          if ($LASTEXITCODE -ne 0) {
-            ($out -join '%0A') | ForEach-Object { Write-Host "::error::desktop --smoke output: $_" }
-            Write-Host "::error::desktop --smoke failed: $LASTEXITCODE"
-            exit 1
-          }
-
-      # ------------------------------------------------------------- artifact
-      - name: Checksums + artifact name
-        id: pack
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $files = Get-ChildItem -Path 'staging/ScriptDeck' -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
-            Sort-Object Name
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash *$($f.Name)"
-          }
-          Set-Content -Path 'staging/ScriptDeck/SHA256SUMS.txt' -Value $lines -Encoding ascii
-          $short = $env:GITHUB_SHA.Substring(0, 7)
-          "name=ScriptDeck-win-x64-$short" >> $env:GITHUB_OUTPUT
-
-      - name: Upload artifact
+      - name: Upload tested ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.pack.outputs.name }}
-          path: staging/ScriptDeck/
+          name: ScriptDeck-win-x64-${{ github.sha }}
+          path: ScriptDeck-win-x64.zip
           if-no-files-found: error
-          retention-days: 30

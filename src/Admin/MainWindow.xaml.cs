@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private PublishEnvelope? _envelope;
     private readonly bool _argMode;
     private bool _opCompleted;
+    private bool _busy;
 
     public MainWindow()
     {
@@ -25,8 +26,13 @@ public partial class MainWindow : Window
 
         // Exit-code protocol for the launching Desktop tool:
         //   0 = success, 1 = failure, 2 = cancelled by the user, 1 (implicit) = closed early.
-        Closing += (_, _) =>
+        Closing += (_, e) =>
         {
+            if (_busy)
+            {
+                e.Cancel = true;
+                return;
+            }
             if (_argMode && !_opCompleted && Environment.ExitCode == 0)
                 Environment.ExitCode = 1;
         };
@@ -47,12 +53,19 @@ public partial class MainWindow : Window
 
     private void Log(string message)
     {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(new Action(() => Log(message)));
+            return;
+        }
+
         LogBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}\r\n");
         LogBox.ScrollToEnd();
     }
 
     private void FinishOk()
     {
+        _busy = false;
         _opCompleted = true;
         if (_argMode)
             Application.Current.Shutdown(0);
@@ -60,6 +73,7 @@ public partial class MainWindow : Window
 
     private void FinishFail()
     {
+        _busy = false;
         if (_argMode)
             Application.Current.Shutdown(1);
     }
@@ -74,6 +88,9 @@ public partial class MainWindow : Window
 
     private async Task RunOpAsync(string op)
     {
+        if (_busy)
+            return;
+        _busy = true;
         var packageRoot = Installer.FindPackageRoot();
         try
         {
@@ -119,6 +136,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _busy = false;
             RefreshStatus();
         }
     }
@@ -144,32 +162,33 @@ public partial class MainWindow : Window
                 File.ReadAllText(pendingPath), DeckStore.JsonOptions)
                 ?? throw new InstallException("Пустой файл публикации.");
 
+            var incoming = _envelope.Deck.Buttons.Where(b => b.Trigger != TriggerKind.Manual).ToList();
+            var current = new DeckStore(DataPaths.DefinitionsFile).Load();
+            var removed = current.Document.Buttons.Count(old => incoming.All(task => task.Id != old.Id));
             var items = new List<string>();
-            foreach (var b in _envelope.Deck.Buttons.Where(b => b.Trigger != TriggerKind.Manual))
+            if (removed > 0)
+                items.Add($"Будет удалено опубликованных заданий: {removed}.");
+            foreach (var b in incoming)
             {
                 var trigger = ButtonValidator.TriggerChoices.First(c => c.Value == b.Trigger).Title;
                 var schedule = b.Trigger == TriggerKind.Cron
                     ? $"\r\ncron: {b.Cron}  —  {CronHelper.Describe(b.Cron)}"
                     : string.Empty;
-                var firstLine = b.Script.Split('\n')[0].Trim();
-                if (firstLine.Length > 100)
-                    firstLine = firstLine[..100] + "…";
-
                 items.Add(
                     $"{b.Label}\r\n" +
                     $"  запуск: {trigger}{schedule}\r\n" +
                     $"  интерпретатор: {b.Interpreter} · тайм-аут: {b.TimeoutSeconds} с\r\n" +
                     $"  каталог: {(string.IsNullOrWhiteSpace(b.WorkingDirectory) ? "(по умолчанию)" : b.WorkingDirectory)}\r\n" +
                     $"  права: служба {ServiceNames.VirtualAccount} (без ввода пользователя, Session 0)\r\n" +
-                    $"  скрипт: {firstLine}");
+                    $"  скрипт: {b.Script}");
             }
 
             if (items.Count == 0)
-                items.Add("Нет кнопок с расписанием — публиковать нечего.");
+                items.Add("Подтверждение пустого списка удалит все ранее опубликованные задания.");
 
             PublishList.ItemsSource = items;
             PublishPanel.Visibility = Visibility.Visible;
-            Log($"Публикация: получено заданий — {items.Count}.");
+            Log($"Публикация: получено заданий — {incoming.Count}.");
         }
         catch (Exception ex)
         {
@@ -182,10 +201,12 @@ public partial class MainWindow : Window
 
     private async void PublishConfirmButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_envelope is null)
+        if (_busy || _envelope is null)
             return;
 
+        _busy = true;
         PublishConfirmButton.IsEnabled = false;
+        PublishCancelButton.IsEnabled = false;
         try
         {
             await Task.Run(() => Installer.Publish(_envelope, Log));
@@ -198,10 +219,12 @@ public partial class MainWindow : Window
             Log($"ОШИБКА: {ex.Message}");
             MessageBox.Show(this, ex.Message, "ScriptDeck", MessageBoxButton.OK, MessageBoxImage.Error);
             PublishConfirmButton.IsEnabled = true;
+            PublishCancelButton.IsEnabled = true;
             FinishFail();
         }
         finally
         {
+            _busy = false;
             RefreshStatus();
         }
     }
@@ -221,8 +244,11 @@ public partial class MainWindow : Window
 
     private async void StopButton_Click(object sender, RoutedEventArgs e) => await RunOpAsync("stop");
 
-    private void UninstallButton_Click(object sender, RoutedEventArgs e) =>
-        UninstallConfirmPanel.Visibility = Visibility.Visible;
+    private void UninstallButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_busy)
+            UninstallConfirmPanel.Visibility = Visibility.Visible;
+    }
 
     private void UninstallCancel_Click(object sender, RoutedEventArgs e)
     {
@@ -237,6 +263,9 @@ public partial class MainWindow : Window
 
     private async void UninstallConfirm_Click(object sender, RoutedEventArgs e)
     {
+        if (_busy)
+            return;
+        _busy = true;
         UninstallConfirmPanel.Visibility = Visibility.Collapsed;
         var deleteData = DeleteDataCheck.IsChecked == true;
         try
@@ -261,6 +290,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _busy = false;
             RefreshStatus();
         }
     }

@@ -2,10 +2,10 @@ using System.ComponentModel;
 using System.IO;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.ServiceProcess;
 using ScriptDeck.Core;
+using ScriptDeck.Core.Ipc;
 using ScriptDeck.Core.Publishing;
 using ScriptDeck.Core.Storage;
 
@@ -62,7 +62,7 @@ public static class Installer
             _ = sc.Status;
             return true;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 1060 })
         {
             return false;
         }
@@ -83,7 +83,7 @@ public static class Installer
                 _ => sc.Status.ToString(),
             };
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 1060 })
         {
             return "не установлена";
         }
@@ -95,50 +95,20 @@ public static class Installer
 
     public static void VerifyPackage(string packageRoot, Action<string> log)
     {
-        var manifestPath = Path.Combine(packageRoot, "SHA256SUMS.txt");
-        if (!File.Exists(manifestPath))
-            throw new InstallException("В пакете нет SHA256SUMS.txt — установка отклонена.");
+        var count = PackageValidator.Verify(packageRoot);
+        log($"Целостность пакета подтверждена: проверено файлов — {count}.");
+    }
 
-        var manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var raw in File.ReadAllLines(manifestPath))
-        {
-            var line = raw.Trim();
-            if (line.Length == 0)
-                continue;
-            var parts = line.Split(new[] { ' ', '\t' }, 2, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 2)
-                continue;
-            var hash = parts[0].Trim().ToLowerInvariant();
-            var rel = parts[1].Trim().TrimStart('.', '/', '\\');
-            manifest[rel.Replace('\\', '/')] = hash;
-        }
-
-        var checkedCount = 0;
-        foreach (var (rel, expected) in manifest)
-        {
-            if (!rel.StartsWith("Service/", StringComparison.OrdinalIgnoreCase) &&
-                !rel.StartsWith("Admin/", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var full = Path.Combine(packageRoot, rel.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(full))
-                throw new InstallException($"В пакете отсутствует файл: {rel}");
-
-            var actual = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(full))).ToLowerInvariant();
-            if (!string.Equals(actual, expected, StringComparison.Ordinal))
-                throw new InstallException($"Файл повреждён (SHA256 не совпал): {rel}");
-
-            checkedCount++;
-        }
-
-        if (checkedCount == 0)
-            throw new InstallException("SHA256SUMS.txt не содержит файлов службы или Admin.");
-
-        log($"Целостность пакета подтверждена: проверено файлов — {checkedCount}.");
+    private static FileStream AcquireOperation()
+    {
+        var lockPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ScriptDeck.Admin.lock");
+        try { return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException ex) { throw new InstallException($"Не удалось получить блокировку Admin: {ex.Message}"); }
     }
 
     public static void Install(string packageRoot, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (ServiceExists())
             throw new InstallException("Служба уже установлена. Используйте «Обновить».");
 
@@ -147,39 +117,40 @@ public static class Installer
         var serviceSrc = Path.Combine(packageRoot, "Service");
         var adminSrc = Path.Combine(packageRoot, "Admin");
         var programDataExisted = Directory.Exists(DataPaths.ProgramRoot);
+        var programFilesExisted = Directory.Exists(DataPaths.ProgramFilesRoot);
+        var suffix = $".previous-{Guid.NewGuid():N}";
+        var backups = new List<(string Original, string Backup)>();
+        var touched = new List<string>();
 
-        log($"Копирование в {DataPaths.ProgramFilesRoot} …");
-        CopyDir(serviceSrc, DataPaths.InstalledServiceDir);
-        CopyDir(adminSrc, DataPaths.InstalledAdminDir);
-        CopyOptional(Path.Combine(packageRoot, "SHA256SUMS.txt"),
-            Path.Combine(DataPaths.ProgramFilesRoot, "SHA256SUMS.txt"));
-
-        log("Регистрация службы (CreateServiceW) …");
+        var created = false;
         try
         {
-            CreateService();
-        }
-        catch (Exception ex)
-        {
-            TryRollbackInstall(programDataExisted);
-            throw new InstallException($"Не удалось зарегистрировать службу: {ex.Message}");
-        }
-
-        try
-        {
+            log($"Копирование в {DataPaths.ProgramFilesRoot} …");
+            foreach (var (source, target) in new[] { (serviceSrc, DataPaths.InstalledServiceDir), (adminSrc, DataPaths.InstalledAdminDir) })
+            {
+                if (Directory.Exists(target))
+                {
+                    Directory.Move(target, target + suffix);
+                    backups.Add((target, target + suffix));
+                }
+                touched.Add(target);
+                CopyDir(source, target);
+            }
+            log("Регистрация службы …");
+            CreateService(() => created = true);
             log("Настройка прав доступа (icacls) …");
             RunIcacls($"\"{DataPaths.ProgramFilesRoot}\" /grant:r \"{ServiceNames.VirtualAccount}:(OI)(CI)RX\"");
 
             Directory.CreateDirectory(DataPaths.ProgramRoot);
             RunIcacls(
                 $"\"{DataPaths.ProgramRoot}\" /inheritance:r " +
-                "/grant:r \"SYSTEM:(OI)(CI)F\" \"Administrators:(OI)(CI)F\" " +
+                "/grant:r \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\" " +
                 $"\"{ServiceNames.VirtualAccount}:(OI)(CI)RX\"");
 
             Directory.CreateDirectory(DataPaths.ProgramStateDir);
             RunIcacls(
                 $"\"{DataPaths.ProgramStateDir}\" /inheritance:r " +
-                "/grant:r \"SYSTEM:(OI)(CI)F\" \"Administrators:(OI)(CI)F\" " +
+                "/grant:r \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\" " +
                 $"\"{ServiceNames.VirtualAccount}:(OI)(CI)M\"");
 
             log("Запуск службы …");
@@ -188,76 +159,122 @@ public static class Installer
         catch (Exception ex)
         {
             log($"Откат установки: {ex.Message}");
-            TryRollbackInstall(programDataExisted);
-            throw new InstallException($"Установка не удалась и была откачена: {ex.Message}");
+            try
+            {
+                if (created)
+                {
+                    StopAndWait();
+                    DeleteServiceWithWait();
+                }
+                foreach (var target in touched)
+                    if (Directory.Exists(target))
+                        Directory.Delete(target, recursive: true);
+                foreach (var (target, backup) in backups)
+                    Directory.Move(backup, target);
+                if (!programFilesExisted)
+                    TryRemoveEmpty(DataPaths.ProgramFilesRoot);
+                if (!programDataExisted && Directory.Exists(DataPaths.ProgramRoot))
+                    Directory.Delete(DataPaths.ProgramRoot, recursive: true);
+            }
+            catch (Exception rollback)
+            {
+                throw new InstallException($"Установка не удалась: {ex.Message}. Откат не завершён: {rollback.Message}");
+            }
+            throw new InstallException($"Установка не удалась, файлы восстановлены: {ex.Message}");
         }
 
+        foreach (var (_, backup) in backups)
+        {
+            try { Directory.Delete(backup, recursive: true); }
+            catch (Exception ex) { log($"Не удалось очистить резервный каталог: {ex.Message}"); }
+        }
         log("Служба установлена и запущена.");
     }
 
     public static void Update(string packageRoot, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена. Сначала выполните установку.");
 
         VerifyPackage(packageRoot, log);
 
-        log("Остановка службы …");
-        StopAndWait();
-
-        var serviceDir = DataPaths.InstalledServiceDir;
-        var backupDir = serviceDir + ".bak";
-        if (Directory.Exists(backupDir))
-            Directory.Delete(backupDir, recursive: true);
-
-        if (Directory.Exists(serviceDir))
+        using var controller = new ServiceController(ServiceNames.ServiceName);
+        var wasRunning = controller.Status == ServiceControllerStatus.Running;
+        var id = Guid.NewGuid().ToString("N");
+        var swaps = new[]
         {
-            log("Резервная копия текущей версии …");
-            Directory.Move(serviceDir, backupDir);
-        }
-
-        log("Копирование новой версии …");
-        CopyDir(Path.Combine(packageRoot, "Service"), serviceDir);
-
-        var adminDir = DataPaths.InstalledAdminDir;
-        var runningFromInstalledAdmin = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
-            .Equals(adminDir, StringComparison.OrdinalIgnoreCase);
-        if (!runningFromInstalledAdmin)
-            CopyDir(Path.Combine(packageRoot, "Admin"), adminDir);
-
+            (Name: "Service", Target: DataPaths.InstalledServiceDir),
+            (Name: "Admin", Target: DataPaths.InstalledAdminDir),
+        }.Select(x => (x.Name, x.Target, Staging: x.Target + ".new-" + id, Backup: x.Target + ".bak-" + id)).ToArray();
+        var moved = new HashSet<string>();
+        var deployed = new HashSet<string>();
+        var stopped = false;
+        var starting = false;
         try
         {
-            log("Запуск службы …");
-            StartAndWait();
+            foreach (var item in swaps)
+                CopyDir(Path.Combine(packageRoot, item.Name), item.Staging);
+            if (wasRunning)
+                StopAndWait();
+            stopped = true;
+            foreach (var item in swaps)
+            {
+                if (Directory.Exists(item.Target))
+                {
+                    Directory.Move(item.Target, item.Backup);
+                    moved.Add(item.Target);
+                }
+                Directory.Move(item.Staging, item.Target);
+                deployed.Add(item.Target);
+            }
+            if (wasRunning)
+            {
+                starting = true;
+                StartAndWait();
+            }
         }
         catch (Exception ex)
         {
-            log("Откат обновления …");
             try
             {
-                if (Directory.Exists(serviceDir))
-                    Directory.Delete(serviceDir, recursive: true);
-                if (Directory.Exists(backupDir))
-                    Directory.Move(backupDir, serviceDir);
-                StartAndWait();
-                log("Предыдущая версия восстановлена.");
+                if (starting)
+                    StopAndWait();
+                foreach (var item in swaps.Reverse())
+                {
+                    if (deployed.Contains(item.Target))
+                        Directory.Delete(item.Target, recursive: true);
+                    if (moved.Contains(item.Target))
+                        Directory.Move(item.Backup, item.Target);
+                }
+                if (wasRunning && stopped)
+                    StartAndWait();
             }
             catch (Exception rollbackEx)
             {
-                log($"Откат не удался: {rollbackEx.Message}");
+                throw new InstallException($"Обновление не удалось: {ex.Message}. Откат не завершён: {rollbackEx.Message}");
             }
-
             throw new InstallException($"Обновление не удалось: {ex.Message}");
         }
-
-        if (Directory.Exists(backupDir))
-            Directory.Delete(backupDir, recursive: true);
-
+        finally
+        {
+            foreach (var item in swaps)
+                Cleanup(item.Staging);
+        }
+        foreach (var item in swaps)
+            Cleanup(item.Backup);
         log("Служба обновлена.");
+
+        void Cleanup(string path)
+        {
+            try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
+            catch (Exception ex) { log($"Не удалось очистить {path}: {ex.Message}"); }
+        }
     }
 
     public static void StartService(Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена.");
         log("Запуск службы …");
@@ -267,6 +284,7 @@ public static class Installer
 
     public static void StopService(Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена.");
         log("Остановка службы …");
@@ -276,6 +294,7 @@ public static class Installer
 
     public static void Uninstall(bool deleteData, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена.");
 
@@ -318,46 +337,71 @@ public static class Installer
 
     public static void Publish(PublishEnvelope envelope, Action<string> log)
     {
+        using var operation = AcquireOperation();
         if (!ServiceExists())
             throw new InstallException("Служба не установлена — публиковать расписания рано.");
 
-        var sid = envelope.PublisherSid;
-        if (string.IsNullOrWhiteSpace(sid))
-        {
-            sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value ?? string.Empty;
-        }
-
-        if (string.IsNullOrWhiteSpace(sid))
-            throw new InstallException("Не удалось определить SID публикатора.");
-
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var sid = new System.Security.Principal.SecurityIdentifier(
+            string.IsNullOrWhiteSpace(envelope.PublisherSid)
+                ? identity.User?.Value ?? throw new InstallException("Не удалось определить SID публикатора.")
+                : envelope.PublisherSid).Value;
         var doc = DefinitionExport.Build(envelope.Deck);
-        var json = DefinitionExport.Serialize(doc);
-
-        Directory.CreateDirectory(DataPaths.ProgramRoot);
-        var tmp = DataPaths.DefinitionsFile + ".tmp";
-        File.WriteAllText(tmp, json, new UTF8Encoding(false));
-        if (File.Exists(DataPaths.DefinitionsFile))
-            File.Replace(tmp, DataPaths.DefinitionsFile, null, ignoreMetadataErrors: true);
-        else
-            File.Move(tmp, DataPaths.DefinitionsFile);
-
-        new PublisherInfo
+        var publisher = new PublisherInfo
         {
             Sid = sid,
-            Name = string.IsNullOrWhiteSpace(envelope.PublisherName)
-                ? System.Security.Principal.WindowsIdentity.GetCurrent().Name
-                : envelope.PublisherName,
+            Name = string.IsNullOrWhiteSpace(envelope.PublisherName) ? identity.Name : envelope.PublisherName,
             PublishedUtc = DateTime.UtcNow,
-        }.Save();
-
-        // definitions.json / publisher.json: admins+SYSTEM full, publisher read-only,
-        // service read-only — nobody in Users can rewrite approved tasks (plan §6).
-        foreach (var file in new[] { DataPaths.DefinitionsFile, DataPaths.PublisherFile })
+        };
+        Directory.CreateDirectory(DataPaths.ProgramRoot);
+        var suffix = Guid.NewGuid().ToString("N");
+        var files = new[]
         {
-            RunIcacls(
-                $"\"{file}\" /inheritance:r " +
-                "/grant:r \"SYSTEM:F\" \"Administrators:F\" " +
-                $"\"{sid}:R\" \"{ServiceNames.VirtualAccount}:R\"");
+            (Target: DataPaths.PublisherFile, Text: System.Text.Json.JsonSerializer.Serialize(publisher, DeckStore.JsonOptions)),
+            (Target: DataPaths.DefinitionsFile, Text: DefinitionExport.Serialize(doc)),
+        }.Select(f => (f.Target, f.Text, Stage: f.Target + ".new-" + suffix, Backup: f.Target + ".bak-" + suffix)).ToArray();
+        var committed = new List<(string Target, string Backup)>();
+        try
+        {
+            foreach (var f in files)
+            {
+                File.WriteAllText(f.Stage, f.Text, new UTF8Encoding(false));
+                RunIcacls($"\"{f.Stage}\" /inheritance:r /grant:r " +
+                    $"\"*S-1-5-18:F\" \"*S-1-5-32-544:F\" \"*{sid}:R\" \"{ServiceNames.VirtualAccount}:R\"");
+            }
+            foreach (var f in files)
+            {
+                // Move, rather than Replace, so a previous publisher's explicit ACL is not inherited.
+                if (File.Exists(f.Target))
+                    File.Move(f.Target, f.Backup);
+                committed.Add((f.Target, f.Backup));
+                File.Move(f.Stage, f.Target);
+            }
+        }
+        catch
+        {
+            foreach (var f in committed.AsEnumerable().Reverse())
+            {
+                File.Delete(f.Target);
+                if (File.Exists(f.Backup))
+                    File.Move(f.Backup, f.Target);
+            }
+            throw;
+        }
+        finally
+        {
+            foreach (var f in files)
+            {
+                try { File.Delete(f.Stage); }
+                catch (IOException ex) { log(ex.Message); }
+                catch (UnauthorizedAccessException ex) { log(ex.Message); }
+            }
+        }
+        foreach (var f in files)
+        {
+            try { File.Delete(f.Backup); }
+            catch (IOException ex) { log(ex.Message); }
+            catch (UnauthorizedAccessException ex) { log(ex.Message); }
         }
 
         log($"Опубликовано фоновых заданий: {doc.Buttons.Count}.");
@@ -367,7 +411,7 @@ public static class Installer
 
     // ---- helpers -----------------------------------------------------------
 
-    private static void CreateService()
+    private static void CreateService(Action onRegistered)
     {
         var scm = OpenSCManagerW(null, null, ScManagerAllAccess);
         if (scm == IntPtr.Zero)
@@ -399,10 +443,13 @@ public static class Installer
             try
             {
                 var description = new ServiceDescriptionW { lpDescription = ServiceNames.Description };
-                ChangeServiceConfig2W(service, ServiceConfigDescription, ref description);
+                onRegistered();
+                if (!ChangeServiceConfig2W(service, ServiceConfigDescription, ref description))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
 
                 var sidInfo = new ServiceSidInfo { dwSidType = ServiceSidTypeUnrestricted };
-                ChangeServiceConfig2W(service, ServiceConfigServiceSidInfo, ref sidInfo);
+                if (!ChangeServiceConfig2W(service, ServiceConfigServiceSidInfo, ref sidInfo))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             finally
             {
@@ -418,10 +465,19 @@ public static class Installer
     private static void StartAndWait()
     {
         using var sc = new ServiceController(ServiceNames.ServiceName);
-        if (sc.Status == ServiceControllerStatus.Running)
-            return;
-        sc.Start();
-        sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
+        if (sc.Status != ServiceControllerStatus.Running)
+        {
+            sc.Start();
+            sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
+        }
+        var wait = Stopwatch.StartNew();
+        while (wait.Elapsed < TimeSpan.FromSeconds(20))
+        {
+            if (StatusPipeClient.Query(PipeProtocol.CmdReady, timeoutMs: 1000)?.ServiceState == "running")
+                return;
+            Thread.Sleep(250);
+        }
+        throw new InstallException("SCM запустил службу, но планировщик не подтвердил готовность.");
     }
 
     private static void StopAndWait(TimeSpan? timeout = null)
@@ -443,7 +499,12 @@ public static class Installer
         {
             var service = OpenServiceW(scm, ServiceNames.ServiceName, ServiceAllAccess);
             if (service == IntPtr.Zero)
-                return; // already gone
+            {
+                var error = Marshal.GetLastWin32Error();
+                if (error == 1060)
+                    return;
+                throw new Win32Exception(error, "OpenService failed");
+            }
 
             try
             {
@@ -467,45 +528,11 @@ public static class Installer
         // Wait until the SCM drops the marked-for-delete record (all handles closed).
         for (var i = 0; i < 20; i++)
         {
-            if (!ServiceExists())
-                return;
+            try { if (!ServiceExists()) return; }
+            catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 1072 }) { }
             Thread.Sleep(250);
         }
-    }
-
-    private static void TryRollbackInstall(bool programDataExisted)
-    {
-        try
-        {
-            DeleteServiceWithWait();
-        }
-        catch
-        {
-            // best effort
-        }
-
-        try
-        {
-            if (Directory.Exists(DataPaths.ProgramFilesRoot))
-                Directory.Delete(DataPaths.ProgramFilesRoot, recursive: true);
-        }
-        catch
-        {
-            // best effort
-        }
-
-        if (!programDataExisted)
-        {
-            try
-            {
-                if (Directory.Exists(DataPaths.ProgramRoot))
-                    Directory.Delete(DataPaths.ProgramRoot, recursive: true);
-            }
-            catch
-            {
-                // best effort
-            }
-        }
+        throw new InstallException("SCM не завершил удаление службы за отведённое время.");
     }
 
     private static void CopyDir(string source, string target)

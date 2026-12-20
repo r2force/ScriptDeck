@@ -50,6 +50,9 @@ public static partial class ScriptRunner
             Source = source,
         };
 
+        if (cancellationToken.IsCancellationRequested)
+            return Finish(RunStatus.Cancelled, null, null, string.Empty, false);
+
         if (string.IsNullOrWhiteSpace(button.Script))
             return Finish(RunStatus.Error, null, "Пустой скрипт.", string.Empty, false);
 
@@ -89,9 +92,10 @@ public static partial class ScriptRunner
             gate = new Semaphore(1, 1, $"Local\\ScriptDeck.Run.{button.Id}");
             acquired = gate.WaitOne(TimeSpan.Zero);
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
         {
-            acquired = true; // foreign ACL: cannot query, do not block the user
+            gate?.Dispose();
+            return Finish(RunStatus.Error, null, "Не удалось получить блокировку запуска.", string.Empty, false);
         }
 
         if (!acquired)
@@ -108,13 +112,13 @@ public static partial class ScriptRunner
         {
             try
             {
-                gate.Release();
+                gate!.Release();
             }
             catch (SemaphoreFullException)
             {
                 // already free (defensive: double-release must not mask the run result)
             }
-            gate.Dispose();
+            gate!.Dispose();
         }
     }
 
@@ -128,242 +132,250 @@ public static partial class ScriptRunner
         Func<RunStatus, int?, string?, string, bool, RunOutcome> finish)
     {
         var runDir = Path.Combine(Path.GetTempPath(), "ScriptDeck", "runs", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(runDir);
-
-        ProcessStartInfo psi;
-        bool tryUtf8;
         try
         {
-            if (button.Interpreter == InterpreterKind.PowerShell)
+
+            ProcessStartInfo psi;
+            bool tryUtf8;
+            try
             {
-                // Plan §4: the user's script is a separate UTF-8 BOM .ps1 executed via -File.
-                var scriptPath = Path.Combine(runDir, "script.ps1");
-                File.WriteAllText(scriptPath, button.Script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-
-                // A bootstrap file (also -File, also UTF-8 BOM) forces UTF-8 output so Cyrillic
-                // survives on both RU and EN Windows, and propagates the script exit code.
-                // Keeping it separate preserves param() semantics of the user's script.
-                var bootstrapPath = Path.Combine(runDir, "bootstrap.ps1");
-                File.WriteAllText(
-                    bootstrapPath,
-                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;\r\n" +
-                    "$OutputEncoding = [System.Text.Encoding]::UTF8;\r\n" +
-                    "$global:LASTEXITCODE = 0;\r\n" +
-                    "& '" + scriptPath.Replace("'", "''") + "';\r\n" +
-                    "exit ([int]$LASTEXITCODE);\r\n",
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-
-                var powershell = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.System),
-                    "WindowsPowerShell", "v1.0", "powershell.exe");
-                if (!File.Exists(powershell))
-                    return finish(RunStatus.Error, null, "Не найден Windows PowerShell (powershell.exe).",
-                        string.Empty, false);
-
-                psi = new ProcessStartInfo
+                Directory.CreateDirectory(runDir);
+                if (button.Interpreter == InterpreterKind.PowerShell)
                 {
-                    FileName = powershell,
-                    // NoProfile + NonInteractive + File, exactly as the plan prescribes.
-                    // No -ExecutionPolicy flag: group policy and ExecutionPolicy are respected,
-                    // a block is reported back to the GUI with an explanation (plan §4).
-                    Arguments = $"-NoProfile -NonInteractive -File \"{bootstrapPath}\"",
-                };
-                tryUtf8 = true;
+                    // Plan §4: the user's script is a separate UTF-8 BOM .ps1 executed via -File.
+                    var scriptPath = Path.Combine(runDir, "script.ps1");
+                    File.WriteAllText(scriptPath, button.Script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+                    // A bootstrap file (also -File, also UTF-8 BOM) forces UTF-8 output so Cyrillic
+                    // survives on both RU and EN Windows, and propagates the script exit code.
+                    // Keeping it separate preserves param() semantics of the user's script.
+                    var bootstrapPath = Path.Combine(runDir, "bootstrap.ps1");
+                    File.WriteAllText(
+                        bootstrapPath,
+                        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;\r\n" +
+                        "$OutputEncoding = [System.Text.Encoding]::UTF8;\r\n" +
+                        "$global:LASTEXITCODE = 0;\r\n" +
+                        "& '" + scriptPath.Replace("'", "''") + "';\r\n" +
+                        "exit ([int]$LASTEXITCODE);\r\n",
+                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+                    var powershell = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.System),
+                        "WindowsPowerShell", "v1.0", "powershell.exe");
+                    if (!File.Exists(powershell))
+                        return finish(RunStatus.Error, null, "Не найден Windows PowerShell (powershell.exe).",
+                            string.Empty, false);
+
+                    psi = new ProcessStartInfo
+                    {
+                        FileName = powershell,
+                        // NoProfile + NonInteractive + File, exactly as the plan prescribes.
+                        // No -ExecutionPolicy flag: group policy and ExecutionPolicy are respected,
+                        // a block is reported back to the GUI with an explanation (plan §4).
+                        Arguments = $"-NoProfile -NonInteractive -File \"{bootstrapPath}\"",
+                    };
+                    tryUtf8 = true;
+                }
+                else
+                {
+                    var scriptPath = Path.Combine(runDir, "script.cmd");
+                    File.WriteAllBytes(scriptPath, cmdBytes!);
+
+                    var cmd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+                    if (!File.Exists(cmd))
+                        return finish(RunStatus.Error, null, "Не найден cmd.exe.", string.Empty, false);
+
+                    psi = new ProcessStartInfo
+                    {
+                        FileName = cmd,
+                        // /d = ignore AutoRun, /s = deterministic quote handling for paths with spaces.
+                        Arguments = $"/d /s /c \"\"{scriptPath}\"\"",
+                    };
+                    tryUtf8 = false; // cmd.exe writes in the OEM code page
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return finish(RunStatus.Error, null, $"Не удалось подготовить скрипт: {ex.Message}",
+                    string.Empty, false);
+            }
+
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WorkingDirectory = workDir;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+
+            // If the parent process was started from PowerShell 7 (dev terminal, CI step),
+            // its PSModulePath lists PS7 module folders first and Windows PowerShell 5.1
+            // then fails to load Microsoft.PowerShell.Security (CouldNotAutoloadMatchingModule).
+            // Removing the variable makes 5.1 rebuild its default module path from the registry.
+            psi.Environment.Remove("PSModulePath");
+
+            var timeoutSeconds = button.TimeoutSeconds >= 1 ? button.TimeoutSeconds : 300;
+
+            if (cancellationToken.IsCancellationRequested)
+                return finish(RunStatus.Cancelled, null, null, string.Empty, false);
+
+            using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            using var job = JobObject.TryCreate();
+
+            try
+            {
+                if (!process.Start())
+                    return finish(RunStatus.Error, null, "Не удалось запустить процесс интерпретатора.",
+                        string.Empty, false);
+            }
+            catch (Exception ex)
+            {
+                return finish(RunStatus.Error, null, $"Не удалось запустить интерпретатор: {ex.Message}",
+                    string.Empty, false);
+            }
+
+            job?.Assign(process);
+
+            var sink = new StringBuilder();
+            var stderrSink = new StringBuilder();
+            var sinkLock = new object();
+            var pumpState = new PumpState();
+            var lineCount = 0;
+            var lastReport = Stopwatch.StartNew();
+
+            void Report(bool force)
+            {
+                if (output is null)
+                    return;
+                lineCount++;
+                if (!force && lineCount % 32 != 0 && lastReport.ElapsedMilliseconds < 150)
+                    return;
+                lastReport.Restart();
+                string snapshot;
+                lock (sinkLock)
+                    snapshot = sink.ToString();
+                output.Report(snapshot);
+            }
+
+            var stdoutTask = ReadLinesAsync(process.StandardOutput.BaseStream, tryUtf8, sink, stderrSink: null,
+                sinkLock, pumpState, Report, CancellationToken.None);
+            var stderrTask = ReadLinesAsync(process.StandardError.BaseStream, tryUtf8, sink, stderrSink,
+                sinkLock, pumpState, Report, CancellationToken.None);
+
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+
+            var cancelledByUser = false;
+            var timedOut = false;
+            try
+            {
+                await process.WaitForExitAsync(linkedCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelledByUser = cancellationToken.IsCancellationRequested;
+                timedOut = !cancelledByUser;
+
+                // Kill the whole tree: job object first (KILL_ON_JOB_CLOSE on dispose also covers
+                // late children), full-tree kill as a fallback.
+                job?.Terminate(1);
+                try
+                {
+                    if (!process.HasExited)
+                        process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // already gone
+                }
+
+                try
+                {
+                    await process.WaitForExitAsync(CancellationToken.None);
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            // Drain both pipes; guard against a stray descendant holding the pipe handle open.
+            await Task.WhenAny(
+                Task.WhenAll(stdoutTask, stderrTask),
+                Task.Delay(TimeSpan.FromSeconds(15)));
+
+            string text;
+            string stderrText;
+            int exitCode;
+            try
+            {
+                exitCode = process.ExitCode;
+            }
+            catch (InvalidOperationException)
+            {
+                exitCode = -1;
+            }
+
+            lock (sinkLock)
+            {
+                text = sink.ToString();
+                stderrText = stderrSink.ToString();
+            }
+
+            var truncated = pumpState.Truncated;
+            if (text.Length > MaxOutputChars)
+            {
+                text = text[^MaxOutputChars..];
+                truncated = true;
+            }
+
+            output?.Report(text);
+
+            RunStatus status;
+            string? error = null;
+
+            if (cancelledByUser)
+            {
+                status = RunStatus.Cancelled;
+                error = "Отменено пользователем.";
+            }
+            else if (timedOut)
+            {
+                status = RunStatus.Timeout;
+                error = $"Превышен тайм-аут {timeoutSeconds} с; дерево процессов завершено.";
+            }
+            else if (exitCode == 0)
+            {
+                status = RunStatus.Success;
+            }
+            else if (PolicyBlockRegex().IsMatch(text))
+            {
+                status = RunStatus.PolicyBlocked;
+                error =
+                    "Windows ExecutionPolicy запрещает выполнение скриптов. " +
+                    "Разрешите локальные скрипты для текущего пользователя командой:\r\n" +
+                    "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned";
             }
             else
             {
-                var scriptPath = Path.Combine(runDir, "script.cmd");
-                File.WriteAllBytes(scriptPath, cmdBytes!);
-
-                var cmd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
-                if (!File.Exists(cmd))
-                    return finish(RunStatus.Error, null, "Не найден cmd.exe.", string.Empty, false);
-
-                psi = new ProcessStartInfo
-                {
-                    FileName = cmd,
-                    // /d = ignore AutoRun, /s = deterministic quote handling for paths with spaces.
-                    Arguments = $"/d /s /c \"\"{scriptPath}\"\"",
-                };
-                tryUtf8 = false; // cmd.exe writes in the OEM code page
+                status = RunStatus.Failed;
+                error = Truncate(stderrText, ErrorRecordChars);
+                if (string.IsNullOrWhiteSpace(error))
+                    error = Truncate(Tail(text, 400), ErrorRecordChars);
             }
+
+            return finish(status, exitCode, error, text, truncated);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        finally
         {
-            return finish(RunStatus.Error, null, $"Не удалось подготовить скрипт: {ex.Message}",
-                string.Empty, false);
-        }
-
-        psi.UseShellExecute = false;
-        psi.CreateNoWindow = true;
-        psi.WorkingDirectory = workDir;
-        psi.RedirectStandardOutput = true;
-        psi.RedirectStandardError = true;
-
-        // If the parent process was started from PowerShell 7 (dev terminal, CI step),
-        // its PSModulePath lists PS7 module folders first and Windows PowerShell 5.1
-        // then fails to load Microsoft.PowerShell.Security (CouldNotAutoloadMatchingModule).
-        // Removing the variable makes 5.1 rebuild its default module path from the registry.
-        psi.Environment.Remove("PSModulePath");
-
-        var timeoutSeconds = button.TimeoutSeconds >= 1 ? button.TimeoutSeconds : 300;
-
-        using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        using var job = JobObject.TryCreate();
-
-        try
-        {
-            if (!process.Start())
-                return finish(RunStatus.Error, null, "Не удалось запустить процесс интерпретатора.",
-                    string.Empty, false);
-        }
-        catch (Exception ex)
-        {
-            return finish(RunStatus.Error, null, $"Не удалось запустить интерпретатор: {ex.Message}",
-                string.Empty, false);
-        }
-
-        job?.Assign(process);
-
-        var sink = new StringBuilder();
-        var stderrSink = new StringBuilder();
-        var sinkLock = new object();
-        var pumpState = new PumpState();
-        var lineCount = 0;
-        var lastReport = Stopwatch.StartNew();
-
-        void Report(bool force)
-        {
-            if (output is null)
-                return;
-            lineCount++;
-            if (!force && lineCount % 32 != 0 && lastReport.ElapsedMilliseconds < 150)
-                return;
-            lastReport.Restart();
-            string snapshot;
-            lock (sinkLock)
-                snapshot = sink.ToString();
-            output.Report(snapshot);
-        }
-
-        var stdoutTask = ReadLinesAsync(process.StandardOutput.BaseStream, tryUtf8, sink, stderrSink: null,
-            sinkLock, pumpState, Report, CancellationToken.None);
-        var stderrTask = ReadLinesAsync(process.StandardError.BaseStream, tryUtf8, sink, stderrSink,
-            sinkLock, pumpState, Report, CancellationToken.None);
-
-        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-
-        var cancelledByUser = false;
-        var timedOut = false;
-        try
-        {
-            await process.WaitForExitAsync(linkedCts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            cancelledByUser = cancellationToken.IsCancellationRequested;
-            timedOut = !cancelledByUser;
-
-            // Kill the whole tree: job object first (KILL_ON_JOB_CLOSE on dispose also covers
-            // late children), full-tree kill as a fallback.
-            job?.Terminate(1);
             try
             {
-                if (!process.HasExited)
-                    process.Kill(entireProcessTree: true);
+                if (Directory.Exists(runDir))
+                    Directory.Delete(runDir, recursive: true);
             }
             catch
             {
-                // already gone
-            }
-
-            try
-            {
-                await process.WaitForExitAsync(CancellationToken.None);
-            }
-            catch
-            {
-                // ignore
+                // temp cleanup is best-effort
             }
         }
-
-        // Drain both pipes; guard against a stray descendant holding the pipe handle open.
-        await Task.WhenAny(
-            Task.WhenAll(stdoutTask, stderrTask),
-            Task.Delay(TimeSpan.FromSeconds(15)));
-
-        string text;
-        string stderrText;
-        int exitCode;
-        try
-        {
-            exitCode = process.ExitCode;
-        }
-        catch (InvalidOperationException)
-        {
-            exitCode = -1;
-        }
-
-        lock (sinkLock)
-        {
-            text = sink.ToString();
-            stderrText = stderrSink.ToString();
-        }
-
-        var truncated = pumpState.Truncated;
-        if (text.Length > MaxOutputChars)
-        {
-            text = text[^MaxOutputChars..];
-            truncated = true;
-        }
-
-        output?.Report(text);
-
-        RunStatus status;
-        string? error = null;
-
-        if (cancelledByUser)
-        {
-            status = RunStatus.Cancelled;
-            error = "Отменено пользователем.";
-        }
-        else if (timedOut)
-        {
-            status = RunStatus.Timeout;
-            error = $"Превышен тайм-аут {timeoutSeconds} с; дерево процессов завершено.";
-        }
-        else if (exitCode == 0)
-        {
-            status = RunStatus.Success;
-        }
-        else if (PolicyBlockRegex().IsMatch(text))
-        {
-            status = RunStatus.PolicyBlocked;
-            error =
-                "Windows ExecutionPolicy запрещает выполнение скриптов. " +
-                "Разрешите локальные скрипты для текущего пользователя командой:\r\n" +
-                "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned";
-        }
-        else
-        {
-            status = RunStatus.Failed;
-            error = Truncate(stderrText, ErrorRecordChars);
-            if (string.IsNullOrWhiteSpace(error))
-                error = Truncate(Tail(text, 400), ErrorRecordChars);
-        }
-
-        try
-        {
-            if (Directory.Exists(runDir))
-                Directory.Delete(runDir, recursive: true);
-        }
-        catch
-        {
-            // temp cleanup is best-effort
-        }
-
-        return finish(status, exitCode, error, text, truncated);
     }
 
     /// <summary>Shared mutable pump state (local functions cannot capture ref parameters).</summary>

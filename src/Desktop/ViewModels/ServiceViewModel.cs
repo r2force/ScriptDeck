@@ -1,3 +1,4 @@
+using ScriptDeck.Core.Ipc;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -11,6 +12,8 @@ public enum ServiceDisplayState
 {
     NotInstalled,
     Running,
+    Starting,
+    Stopping,
     Stopped,
     Unknown,
 }
@@ -22,23 +25,29 @@ public sealed class ServiceViewModel : ObservableObject
     private readonly Action<string> _toast;
     private ServiceDisplayState _state = ServiceDisplayState.Unknown;
     private bool _busy;
+    private bool _schedulerReady;
+    private string? _configuredAccount;
+    private bool _refreshing;
+    private bool _packageReady;
+    private string _packageLocationText = "Проверка распакованного комплекта…";
 
     public ServiceViewModel(Action<string> toast)
     {
         _toast = toast;
 
-        RefreshCommand = new RelayCommand(Refresh);
-        InstallCommand = new RelayCommand(() => RunOp("install"), () => !_busy);
-        UpdateCommand = new RelayCommand(() => RunOp("update"), () => !_busy && State != ServiceDisplayState.NotInstalled);
+        RefreshCommand = new RelayCommand(() => { Refresh(); _ = VerifyPackageAsync(); });
+        InstallCommand = new RelayCommand(() => RunOp("install"), () => !_busy && _packageReady && State == ServiceDisplayState.NotInstalled);
+        UpdateCommand = new RelayCommand(() => RunOp("update"), () => !_busy && _packageReady && State is (ServiceDisplayState.Running or ServiceDisplayState.Stopped));
         StartCommand = new RelayCommand(() => RunOp("start"), () => !_busy && State == ServiceDisplayState.Stopped);
         StopCommand = new RelayCommand(() => RunOp("stop"), () => !_busy && State == ServiceDisplayState.Running);
-        UninstallCommand = new RelayCommand(() => RunOp("uninstall"), () => !_busy && State != ServiceDisplayState.NotInstalled);
+        UninstallCommand = new RelayCommand(() => RunOp("uninstall"), () => !_busy && State is (ServiceDisplayState.Running or ServiceDisplayState.Stopped));
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _timer.Tick += (_, _) => Refresh();
         _timer.Start();
 
         Refresh();
+        _ = VerifyPackageAsync();
     }
 
     public IRelayCommand RefreshCommand { get; }
@@ -73,20 +82,23 @@ public sealed class ServiceViewModel : ObservableObject
     public string StateText => State switch
     {
         ServiceDisplayState.NotInstalled => "Служба не установлена",
-        ServiceDisplayState.Running => "Служба активна",
+        ServiceDisplayState.Running => _schedulerReady ? "Планировщик готов" : "SCM: запущена · планировщик недоступен",
         ServiceDisplayState.Stopped => "Служба остановлена",
-        _ => "Состояние неизвестно",
+        ServiceDisplayState.Starting => "Служба запускается",
+        ServiceDisplayState.Stopping => "Служба останавливается",
+        _ => "Состояние недоступно",
     };
 
     public string PillText => State switch
     {
-        ServiceDisplayState.Running => "Служба активна",
+        ServiceDisplayState.Running => _schedulerReady ? "Планировщик готов" : "SCM: запущена · планировщик недоступен",
         ServiceDisplayState.Stopped => "Служба остановлена",
         ServiceDisplayState.NotInstalled => "Служба не установлена",
         _ => "Служба: ?",
     };
 
-    public string AccountText => ServiceNames.VirtualAccount;
+    public string AccountText => _configuredAccount ?? (State == ServiceDisplayState.NotInstalled
+        ? $"После установки: {ServiceNames.VirtualAccount}" : "Не удалось определить");
 
     public string AccountHint =>
         "Малопривилегированная виртуальная учётная запись службы (не LocalSystem). " +
@@ -94,9 +106,30 @@ public sealed class ServiceViewModel : ObservableObject
 
     public string DataPathText => DataPaths.ProgramRoot;
 
-    public string PackageLocationText => ServiceAdminController.IsInstalledLocation()
-        ? "Admin запущен из Program Files (для установки/обновления нужен пакет)"
-        : "Admin запущен из распакованного пакета";
+    public string PackageLocationText
+    {
+        get => _packageLocationText;
+        private set => SetProperty(ref _packageLocationText, value);
+    }
+
+    private async Task VerifyPackageAsync()
+    {
+        var result = await Task.Run(() =>
+        {
+            try
+            {
+                var count = PackageValidator.Verify(ServiceAdminController.PackageRoot);
+                return (Ready: true, Message: $"Комплект проверен: {count} файлов. Контрольные суммы не удостоверяют издателя.");
+            }
+            catch (Exception ex)
+            {
+                return (Ready: false, Message: $"Установка и обновление недоступны: {ex.Message}");
+            }
+        });
+        _packageReady = result.Ready;
+        PackageLocationText = result.Message;
+        RaiseAll();
+    }
 
     public bool Busy
     {
@@ -108,9 +141,28 @@ public sealed class ServiceViewModel : ObservableObject
         }
     }
 
-    public void Refresh()
+    public async void Refresh()
     {
-        State = ServiceAdminController.QueryState();
+        if (_refreshing)
+            return;
+        _refreshing = true;
+        try
+        {
+            var result = await Task.Run(() =>
+            {
+                var state = ServiceAdminController.QueryState();
+                var ready = state == ServiceDisplayState.Running &&
+                    StatusPipeClient.Query(PipeProtocol.CmdReady)?.ServiceState == "running";
+                return (state, ready, account: ServiceAdminController.QueryConfiguredAccount());
+            });
+            _schedulerReady = result.ready;
+            _configuredAccount = result.account;
+            OnPropertyChanged(nameof(AccountText));
+            State = result.state;
+            OnPropertyChanged(nameof(StateText));
+            OnPropertyChanged(nameof(PillText));
+        }
+        finally { _refreshing = false; }
     }
 
     private void RunOp(string op)

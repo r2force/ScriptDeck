@@ -1,3 +1,4 @@
+using ScriptDeck.Core.Publishing;
 using System.Threading.Channels;
 using ScriptDeck.Core;
 using ScriptDeck.Core.Ipc;
@@ -22,7 +23,7 @@ public sealed class SchedulerHost : IDisposable
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(15);
 
     private readonly DefinitionStore _definitions = new();
-    private readonly Dictionary<Guid, DateTimeOffset?> _nextCron = new();
+    private readonly Dictionary<Guid, (string Expression, int Version, string Zone, DateTimeOffset? At)> _nextCron = new();
     private readonly object _gate = new();
 
     private Channel<WorkItem>? _channel;
@@ -33,7 +34,7 @@ public sealed class SchedulerHost : IDisposable
     private Task[] _workers = Array.Empty<Task>();
     private DateTime? _lastTickUtc;
 
-    private sealed record WorkItem(ScriptButton Button, RunSource Source, string ReservationKey);
+    private sealed record WorkItem(ScriptButton Button, RunSource Source, string ReservationKey, string? PublisherSid);
 
     public void Start()
     {
@@ -52,19 +53,23 @@ public sealed class SchedulerHost : IDisposable
             _state = new ServiceStateStore();
             ServiceHostAccess.StateStore = _state;
             _state.PurgeExpiredSafe();
+            _state.MarkInterruptedReservations();
             var interrupted = _state.MarkInterruptedRuns();
             if (interrupted > 0)
                 ServiceLogger.Info($"Отмечено прерванных запусков: {interrupted}");
         }
         catch (Exception ex)
         {
-            ServiceLogger.Error("Не удалось открыть базу состояния; расписание отключено", ex);
+            ServiceLogger.Error("Не удалось открыть базу состояния; запуск невозможен", ex);
+            ServiceHostAccess.StateStore = null;
+            _state?.Dispose();
             _state = null;
+            throw;
         }
 
         _channel = Channel.CreateBounded<WorkItem>(new BoundedChannelOptions(QueueCapacity)
         {
-            FullMode = BoundedChannelFullMode.DropWrite,
+            FullMode = BoundedChannelFullMode.Wait,
         });
 
         _pipe = new StatusPipeServer(BuildStatusResponse, ServiceLogger.Info);
@@ -75,6 +80,8 @@ public sealed class SchedulerHost : IDisposable
         catch (Exception ex)
         {
             ServiceLogger.Error("Не удалось запустить pipe статуса", ex);
+            Stop();
+            throw;
         }
 
         RunBootCheck();
@@ -89,48 +96,50 @@ public sealed class SchedulerHost : IDisposable
         ServiceLogger.Info("Планировщик запущен");
     }
 
-    /// <summary>Called from ServiceBase.OnSessionChange for SessionLogon only.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _logons = new();
+
+    public void OnSessionLogoff(int sessionId) => _logons.TryRemove(sessionId, out _);
+
+    /// <summary>A repeated notification uses the same occurrence until the session logs off.</summary>
     public void OnSessionLogon(int sessionId)
     {
         if (_state is null)
             return;
-
+        var occurrence = _logons.GetOrAdd(sessionId, id => $"logon-{id}-{Guid.NewGuid():N}");
         var defs = _definitions.Load();
         foreach (var b in defs.Buttons.Where(b => b.Trigger == TriggerKind.Logon))
-        {
-            Enqueue(b, RunSource.Logon, $"logon-{sessionId}-{DateTime.UtcNow:O}");
-        }
+            Enqueue(b, RunSource.Logon, occurrence);
     }
 
-    private void LoopAsync(CancellationToken ct)
+    private async Task LoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            try
-            {
-                Tick();
-            }
-            catch (Exception ex)
-            {
-                ServiceLogger.Error("Ошибка хода планировщика", ex);
-            }
-
-            try
-            {
-                Task.Delay(TickInterval, ct).GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
+            try { Tick(); }
+            catch (Exception ex) { ServiceLogger.Error("Ошибка хода планировщика", ex); }
+            await Task.Delay(TickInterval, _clock, ct);
         }
     }
+
+    private readonly TimeProvider _clock;
+    private DateTimeOffset? _previousTick;
+
+    public SchedulerHost(TimeProvider? clock = null) => _clock = clock ?? TimeProvider.System;
+
+    private DateTime _nextPurgeUtc;
 
     private void Tick()
     {
         var defs = _definitions.Load();
-        var now = DateTimeOffset.Now;
-        _lastTickUtc = DateTime.UtcNow;
+        var now = _clock.GetUtcNow();
+        var zone = _clock.LocalTimeZone;
+        var movedBack = _previousTick is { } previous && now < previous;
+        _previousTick = now;
+        if (now.UtcDateTime >= _nextPurgeUtc)
+        {
+            _state?.PurgeExpiredSafe();
+            _nextPurgeUtc = now.UtcDateTime.AddDays(1);
+        }
 
         var scheduled = defs.Buttons.Where(b => b.Trigger == TriggerKind.Cron).ToList();
 
@@ -138,34 +147,43 @@ public sealed class SchedulerHost : IDisposable
         {
             var known = scheduled.Select(b => b.Id).ToHashSet();
             foreach (var stale in _nextCron.Keys.Where(id => !known.Contains(id)).ToList())
+            {
+                _state?.DeactivateSchedule(stale);
                 _nextCron.Remove(stale);
+            }
 
             foreach (var button in scheduled)
             {
                 if (!CronHelper.TryValidate(button.Cron, out _, out var cron) || cron is null)
                     continue;
 
-                if (!_nextCron.TryGetValue(button.Id, out var next))
+                if (!_nextCron.TryGetValue(button.Id, out var cached) || movedBack ||
+                    cached.Expression != button.Cron || cached.Version != button.DefinitionVersion || cached.Zone != zone.Id)
                 {
-                    next = cron.GetNextOccurrence(now, TimeZoneInfo.Local);
-                    _nextCron[button.Id] = next;
-                    _state?.SetScheduleState(button.Id, null, next?.UtcDateTime, button.DefinitionVersion);
+                    var next = cron.GetNextOccurrence(now, zone);
+                    _nextCron[button.Id] = (button.Cron!, button.DefinitionVersion, zone.Id, next);
+                    _state?.SetScheduleState(button.Id, null, next?.UtcDateTime, button.DefinitionVersion, zone.Id);
                     continue;
                 }
 
-                if (next is null || now < next.Value)
+                var due = cached.At;
+                if (due is null || now < due.Value)
                     continue;
 
-                var occurrence = next.Value;
+                var occurrence = due.Value;
                 // Missed occurrences while the machine was off/asleep are skipped by default
                 // (plan §7): the next occurrence is always computed after "now".
-                var after = cron.GetNextOccurrence(now.AddSeconds(1), TimeZoneInfo.Local);
-                _nextCron[button.Id] = after;
-                _state?.SetScheduleState(button.Id, occurrence.UtcDateTime, after?.UtcDateTime, button.DefinitionVersion);
+                var after = cron.GetNextOccurrence(now, zone);
+                _nextCron[button.Id] = (cached.Expression, cached.Version, cached.Zone, after);
+                _state?.SetScheduleState(button.Id, null, after?.UtcDateTime, button.DefinitionVersion, zone.Id);
 
-                Enqueue(button, RunSource.Cron, occurrence.UtcDateTime.ToString("O"));
+                if (OccurrencePolicy.ShouldDispatch(occurrence, now, TickInterval + TickInterval))
+                    Enqueue(button, RunSource.Cron, occurrence.UtcDateTime.ToString("O"));
+                else
+                    ServiceLogger.Info($"Пропущено просроченное расписание: {button.Label}");
             }
         }
+        _lastTickUtc = now.UtcDateTime;
     }
 
     private void Enqueue(ScriptButton button, RunSource source, string occurrenceId)
@@ -180,9 +198,16 @@ public sealed class SchedulerHost : IDisposable
             return;
         }
 
-        if (!_channel.Writer.TryWrite(new WorkItem(button, source, key)))
+        QueueReserved(button, source, key);
+    }
+
+    private void QueueReserved(ScriptButton button, RunSource source, string key)
+    {
+        if (_state is null || _channel is null)
+            return;
+        if (!_channel.Writer.TryWrite(new WorkItem(button, source, key, PublisherInfo.Load()?.Sid)))
         {
-            _state.MarkReservation(key, "queue-full");
+            _state.MarkReservation(key, _cts?.IsCancellationRequested == true ? "shutdown" : "queue-full");
             ServiceLogger.Error($"Очередь заполнена, запуск пропущен: {button.Label}");
         }
     }
@@ -196,7 +221,14 @@ public sealed class SchedulerHost : IDisposable
             {
                 while (reader.TryRead(out var item))
                 {
-                    await ExecuteAsync(item, ct);
+                    ct.ThrowIfCancellationRequested();
+                    try { await ExecuteAsync(item, ct); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        ServiceLogger.Error("Не удалось обработать задание", ex);
+                        try { _state?.MarkReservation(item.ReservationKey, "error"); }
+                        catch (Exception stateError) { ServiceLogger.Error("Не удалось обновить резерв", stateError); }
+                    }
                 }
             }
         }
@@ -211,7 +243,15 @@ public sealed class SchedulerHost : IDisposable
         if (_state is null)
             return;
 
-        var runId = _state.BeginRun(item.Button, item.Source);
+        var latest = _definitions.Load().Buttons.FirstOrDefault(b => b.Id == item.Button.Id);
+        if (latest is null || item.PublisherSid != PublisherInfo.Load()?.Sid || latest.DefinitionVersion != item.Button.DefinitionVersion ||
+            latest.Trigger != item.Button.Trigger || latest.Cron != item.Button.Cron || latest.Script != item.Button.Script)
+        {
+            _state.MarkReservation(item.ReservationKey, "superseded");
+            ServiceLogger.Info($"Отменено устаревшее задание: {item.Button.Label}");
+            return;
+        }
+        var runId = _state.BeginRun(item.Button, item.Source, item.PublisherSid);
         ServiceLogger.Info($"Запуск: {item.Button.Label} ({item.Source})");
 
         try
@@ -223,8 +263,7 @@ public sealed class SchedulerHost : IDisposable
                 output: null,
                 cancellationToken: ct);
 
-            _state.FinishRun(runId, outcome);
-            _state.MarkReservation(item.ReservationKey, outcome.Status.ToString());
+            _state.FinishRun(runId, outcome, item.ReservationKey);
             ServiceLogger.Info($"Готово: {item.Button.Label} → {outcome.Status} за {outcome.Duration.TotalSeconds:F1} с");
         }
         catch (Exception ex)
@@ -240,8 +279,7 @@ public sealed class SchedulerHost : IDisposable
                     FinishedUtc = DateTime.UtcNow,
                     Duration = TimeSpan.Zero,
                     Source = item.Source,
-                });
-                _state.MarkReservation(item.ReservationKey, "error");
+                }, item.ReservationKey);
             }
             catch
             {
@@ -270,39 +308,11 @@ public sealed class SchedulerHost : IDisposable
             ServiceLogger.Error("Маркер загрузки повреждён — считаю первой установкой", ex);
         }
 
-        if (marker is null)
-        {
-            SaveBootMarker(bootTime);
-            ServiceLogger.Info("Первый запуск службы: маркер загрузки записан, события загрузки не отправляются");
-            return;
-        }
-
-        if (Math.Abs((marker.BootTimeUtc - bootTime).TotalSeconds) < 10)
-            return; // same boot — a service restart is not a reboot
-
-        // Persist the new marker BEFORE running so a crash cannot double-fire (dedup also uses
-        // the boot time as the occurrence id).
-        SaveBootMarker(bootTime);
-        ServiceLogger.Info("Обнаружена перезагрузка Windows — выполняю задания «При загрузке»");
-
         var defs = _definitions.Load();
-        foreach (var b in defs.Buttons.Where(b => b.Trigger == TriggerKind.Startup))
-            Enqueue(b, RunSource.Startup, bootTime.ToString("O"));
-    }
-
-    private static void SaveBootMarker(DateTime bootTimeUtc)
-    {
-        try
-        {
-            Directory.CreateDirectory(DataPaths.ProgramStateDir);
-            File.WriteAllText(
-                DataPaths.BootMarkerFile,
-                System.Text.Json.JsonSerializer.Serialize(new BootMarker { BootTimeUtc = bootTimeUtc }));
-        }
-        catch (Exception ex)
-        {
-            ServiceLogger.Error("Не удалось записать маркер загрузки", ex);
-        }
+        var tasks = defs.Buttons.Where(b => b.Trigger == TriggerKind.Startup)
+            .DistinctBy(b => b.Id).ToDictionary(b => $"{b.Id}:{RunSource.Startup}:{bootTime:O}");
+        foreach (var key in _state!.ReserveBoot(bootTime, marker?.BootTimeUtc, tasks.Keys.ToArray()))
+            QueueReserved(tasks[key], RunSource.Startup, key);
     }
 
     private StatusResponse BuildStatusResponse()
@@ -318,7 +328,10 @@ public sealed class SchedulerHost : IDisposable
 
         return new StatusResponse
         {
-            ServiceState = "running",
+            ServiceState = _state is not null && _loop is { IsCompleted: false } &&
+                _workers.Length == WorkerCount && _workers.All(worker => !worker.IsCompleted) &&
+                _lastTickUtc is { } tick && DateTime.UtcNow - tick < TimeSpan.FromMinutes(1)
+                ? "running" : "degraded",
             ScheduledTasks = defs.Buttons.Count(b => b.Trigger != TriggerKind.Manual),
             LastTickUtc = _lastTickUtc,
             NextOccurrenceUtc = nextUtc,
@@ -332,11 +345,14 @@ public sealed class SchedulerHost : IDisposable
 
         try
         {
-            Task.Delay(TimeSpan.FromSeconds(1)).Wait();
             var all = new List<Task>(_workers);
             if (_loop is not null)
                 all.Add(_loop);
-            Task.WaitAll(all.ToArray(), TimeSpan.FromSeconds(12));
+            if (!Task.WaitAll(all.ToArray(), TimeSpan.FromSeconds(12)))
+            {
+                ServiceLogger.Error("Планировщик не завершился в срок; ожидаем освобождения ресурсов");
+                Task.WaitAll(all.ToArray());
+            }
         }
         catch (AggregateException)
         {
@@ -345,6 +361,7 @@ public sealed class SchedulerHost : IDisposable
 
         try
         {
+            _state?.MarkInterruptedReservations();
             var interrupted = _state?.MarkInterruptedRuns() ?? 0;
             if (interrupted > 0)
                 ServiceLogger.Info($"Отмечено прерванных запусков при остановке: {interrupted}");

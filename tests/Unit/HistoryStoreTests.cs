@@ -113,7 +113,7 @@ public class HistoryStoreTests : IDisposable
         Assert.Equal(RunStatus.Timeout, row.Status);
         Assert.Equal(RunSource.Cron, row.Source);
         Assert.Equal(12000, row.DurationMs);
-        Assert.Equal("Тайм-аут", row.Error);
+        Assert.Equal(nameof(RunStatus.Timeout), row.Error);
         Assert.Null(row.ExitCode);
     }
 

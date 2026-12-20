@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows.Input;
@@ -33,8 +34,11 @@ public sealed class DeckViewModel : ObservableObject
         {
             toast(
                 "Файл настроек повреждён и не был перезаписан. " +
-                "Открыта пустая панель; исходный файл сохранён как deck.json.corrupt-*.");
+                "Открыта пустая панель; исходный файл пока не изменён.");
         }
+
+        if (_store.IsReadOnly)
+            toast("Файл панели недоступен или создан более новой версией. Изменения отключены.");
 
         _columns = _doc.Columns;
         _rows = _doc.Rows;
@@ -46,6 +50,7 @@ public sealed class DeckViewModel : ObservableObject
                 ? "Режим настройки: запуск отключён, можно переставлять и редактировать кнопки"
                 : "Режим запуска включён");
         });
+        RebuildCells();
     }
 
     public DeckDocument Document => _doc;
@@ -81,11 +86,12 @@ public sealed class DeckViewModel : ObservableObject
         get => _doc.Settings.ConfirmManualRuns;
         set
         {
-            if (_doc.Settings.ConfirmManualRuns == value)
+            if (_store.IsReadOnly || _doc.Settings.ConfirmManualRuns == value)
                 return;
-            _doc.Settings.ConfirmManualRuns = value;
-            Save();
-            OnPropertyChanged();
+            var candidate = CloneDocument();
+            candidate.Settings.ConfirmManualRuns = value;
+            if (Commit(candidate))
+                OnPropertyChanged();
         }
     }
 
@@ -105,11 +111,6 @@ public sealed class DeckViewModel : ObservableObject
             Cells.Add(new KeyCellViewModel(
                 this, cells[i], i / _doc.Columns, i % _doc.Columns, i, IsEditMode));
         }
-    }
-
-    private void Save()
-    {
-        _store.Save(_doc);
     }
 
     /// <summary>Click on a cell: add / edit (in edit mode) / run.</summary>
@@ -141,6 +142,8 @@ public sealed class DeckViewModel : ObservableObject
 
     private void EditNew(int row, int column, TriggerKind presetTrigger)
     {
+        if (_store.IsReadOnly)
+            return;
         var button = DeckOps.CreateDefault(row, column);
         if (presetTrigger != TriggerKind.Manual)
         {
@@ -155,63 +158,67 @@ public sealed class DeckViewModel : ObservableObject
 
         if (result.Saved is not null)
         {
-            _doc.Buttons.Add(result.Saved);
-            Save();
-            RebuildCells();
-            _toast("Кнопка сохранена");
+            var candidate = CloneDocument();
+            candidate.Buttons.Add(result.Saved);
+            if (Commit(candidate))
+                _toast("Кнопка сохранена");
+            else
+                RemoveFailedImage(result.Saved.ImageFile, null);
         }
     }
 
     private void EditExisting(KeyCellViewModel cell)
     {
-        var result = _dialogs.EditKey(cell.Button, isNew: false);
-        if (result is null)
-            return;
-
-        if (result.Deleted)
-        {
-            DeleteButton(cell.Button!);
-            return;
-        }
-
-        if (result.Saved is not null)
-        {
-            Save();
-            RebuildCells();
-            _toast("Кнопка сохранена");
-        }
+        if (cell.Button is not null)
+            EditButton(cell.Button);
     }
 
-    /// <summary>Used by the schedule page when a button must be edited (any position).</summary>
-    public void EditButton(ScriptButton button) =>
-        EditExisting(new KeyCellViewModel(this, button, button.Row, button.Column, 0, true));
-
-    private void DeleteButton(ScriptButton button)
+    public void EditButton(ScriptButton button, TriggerKind presetTrigger = TriggerKind.Manual)
     {
-        if (!_dialogs.Confirm("Удалить кнопку?", button.Label, "Удалить"))
+        if (_store.IsReadOnly)
             return;
+        var candidate = CloneDocument();
+        var copy = candidate.Buttons.SingleOrDefault(b => b.Id == button.Id);
+        if (copy is null)
+            return;
+        var originalImage = copy.ImageFile;
+        var result = _dialogs.EditKey(copy, isNew: false, presetTrigger: presetTrigger);
+        if (result is null || (!result.Deleted && result.Saved is null))
+            return;
+        if (result.Deleted)
+            candidate.Buttons.Remove(copy);
+        if (Commit(candidate))
+            _toast(result.Deleted ? "Кнопка удалена" : "Кнопка сохранена");
+        else if (!result.Deleted)
+            RemoveFailedImage(copy.ImageFile, originalImage);
+    }
 
-        _doc.Buttons.Remove(button);
-        if (button.ImageFile is not null)
+    private static void RemoveFailedImage(string? image, string? original)
+    {
+        if (image is null || image == original || !Guid.TryParseExact(Path.GetFileNameWithoutExtension(image), "N", out _))
+            return;
+        try { File.Delete(Path.Combine(DataPaths.ImagesDir, Path.GetFileName(image))); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private DeckDocument CloneDocument() => JsonSerializer.Deserialize<DeckDocument>(
+        JsonSerializer.Serialize(_doc, DeckStore.JsonOptions), DeckStore.JsonOptions)!;
+
+    public event Action? DeckChanged;
+
+    private bool Commit(DeckDocument candidate)
+    {
+        try { _store.Save(candidate); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            try
-            {
-                var path = Path.Combine(DataPaths.ImagesDir, button.ImageFile);
-                if (File.Exists(path))
-                    File.Delete(path);
-            }
-            catch (IOException)
-            {
-                // orphan image is harmless
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            _toast($"Не удалось сохранить панель: {ex.Message}");
+            return false;
         }
-
-        Save();
+        _doc = candidate;
         RebuildCells();
-        _toast("Кнопка удалена");
+        DeckChanged?.Invoke();
+        return true;
     }
 
     public async Task RunAsync(ScriptButton button)
@@ -243,34 +250,39 @@ public sealed class DeckViewModel : ObservableObject
 
     public void MoveCell(int fromRow, int fromColumn, int toRow, int toColumn)
     {
-        DeckOps.MoveCell(_doc, fromRow, fromColumn, toRow, toColumn);
-        Save();
-        RebuildCells();
+        if (_store.IsReadOnly)
+            return;
+        var candidate = CloneDocument();
+        DeckOps.MoveCell(candidate, fromRow, fromColumn, toRow, toColumn);
+        Commit(candidate);
     }
 
     public async Task OpenSizeDialogAsync()
     {
+        if (_store.IsReadOnly)
+            return;
         var picked = _dialogs.PickSize(Columns, Rows);
         if (picked is null)
             return;
 
-        DeckOps.SetGridSize(_doc, picked.Value.Columns, picked.Value.Rows);
-        Save();
-        RebuildCells();
-        _toast($"Размер сетки: {GridSizeText} · скрытые кнопки сохранены");
+        var candidate = CloneDocument();
+        DeckOps.SetGridSize(candidate, picked.Value.Columns, picked.Value.Rows);
+        if (Commit(candidate))
+            _toast($"Размер сетки: {GridSizeText} · скрытые кнопки сохранены");
         await Task.CompletedTask;
     }
 
     public void ResetSamples()
     {
-        if (!_dialogs.Confirm("Сбросить панель?", "Все изменения кнопок будут потеряны.", "Сбросить"))
+        if (_store.IsReadOnly || !_dialogs.Confirm("Сбросить панель?", "Все изменения кнопок будут потеряны.", "Сбросить"))
             return;
 
-        _doc = SampleDeck.Create();
-        Save();
-        IsEditMode = false;
-        RebuildCells();
-        _toast("Панель сброшена к примерам");
+        if (Commit(SampleDeck.Create()))
+        {
+            IsEditMode = false;
+            OnPropertyChanged(nameof(ConfirmManualRuns));
+            _toast("Панель сброшена к примерам");
+        }
     }
 
     /// <summary>Re-read the deck from disk (used after external changes; currently a no-op hook).</summary>

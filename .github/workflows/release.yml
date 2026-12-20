@@ -5,58 +5,28 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write # attach the archive to the GitHub release
+  contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    with:
+      production: true
+
   release:
-    # `release` is a GitHub environment with required reviewers configured
-    # manually (plan §8) — production deployments stay gated.
+    needs: verify
     runs-on: windows-2025
-    environment: release
-
+    permissions:
+      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - name: Download the verified ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          dotnet-version: '10.0.100'
-
-      - name: Restore + build + test
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          dotnet restore ScriptDeck.sln
-          if ($LASTEXITCODE -ne 0) { throw "restore failed: $LASTEXITCODE" }
-          dotnet build ScriptDeck.sln -c Release --no-restore
-          if ($LASTEXITCODE -ne 0) { throw "build failed: $LASTEXITCODE" }
-          dotnet test tests/Unit/Unit.csproj -c Release --no-build
-          if ($LASTEXITCODE -ne 0) { throw "unit tests failed: $LASTEXITCODE" }
-          dotnet test tests/WindowsIntegration/WindowsIntegration.csproj -c Release --no-build
-          if ($LASTEXITCODE -ne 0) { throw "integration tests failed: $LASTEXITCODE" }
-
-      - name: Publish + package
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $out = 'staging/ScriptDeck'
-          foreach ($proj in 'src/Desktop/Desktop.csproj', 'src/Service/Service.csproj', 'src/Admin/Admin.csproj') {
-            dotnet publish $proj -c Release -r win-x64 --self-contained true -o $out
-            if ($LASTEXITCODE -ne 0) { throw "publish failed: $proj ($LASTEXITCODE)" }
-          }
-          $files = Get-ChildItem -Path $out -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
-            Sort-Object Name
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash *$($f.Name)"
-          }
-          Set-Content -Path (Join-Path $out 'SHA256SUMS.txt') -Value $lines -Encoding ascii
-          Compress-Archive -Path (Join-Path $out '*') -DestinationPath 'ScriptDeck-win-x64.zip' -Force
+          name: ScriptDeck-win-x64-${{ github.sha }}
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: ScriptDeck-win-x64.zip
+          fail_on_unmatched_files: true
           generate_release_notes: true
