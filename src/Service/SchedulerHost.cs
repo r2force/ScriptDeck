@@ -94,17 +94,19 @@ public sealed class SchedulerHost : IDisposable
         ServiceLogger.Info("Планировщик запущен");
     }
 
-    /// <summary>Called from ServiceBase.OnSessionChange for SessionLogon only.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _logons = new();
+
+    public void OnSessionLogoff(int sessionId) => _logons.TryRemove(sessionId, out _);
+
+    /// <summary>A repeated notification uses the same occurrence until the session logs off.</summary>
     public void OnSessionLogon(int sessionId)
     {
         if (_state is null)
             return;
-
+        var occurrence = _logons.GetOrAdd(sessionId, id => $"logon-{id}-{Guid.NewGuid():N}");
         var defs = _definitions.Load();
         foreach (var b in defs.Buttons.Where(b => b.Trigger == TriggerKind.Logon))
-        {
-            Enqueue(b, RunSource.Logon, $"logon-{sessionId}-{DateTime.UtcNow:O}");
-        }
+            Enqueue(b, RunSource.Logon, occurrence);
     }
 
     private void LoopAsync(CancellationToken ct)

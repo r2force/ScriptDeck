@@ -40,12 +40,12 @@ public sealed class StatusPipeServer : IDisposable
             {
                 pipe = CreatePipe();
                 await pipe.WaitForConnectionAsync(ct);
-                await HandleAsync(pipe, ct);
+                using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                requestTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+                await HandleAsync(pipe, requestTimeout.Token);
             }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) { /* Abandoned client request. */ }
             catch (IOException ex)
             {
                 _log($"pipe: клиент отключился ({ex.GetType().Name})");
@@ -96,6 +96,20 @@ public sealed class StatusPipeServer : IDisposable
 
     private async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
+        var request = await ReadRequestAsync(pipe, ct);
+        if (request is null || request.V != PipeProtocol.Version)
+        {
+            await WriteAsync(pipe, new StatusResponse { Error = "bad-request" }, ct);
+            return;
+        }
+
+        if (request.Cmd == PipeProtocol.CmdReady)
+        {
+            // A health probe discloses no definitions, schedule information or history.
+            await WriteAsync(pipe, new StatusResponse { ServiceState = _statusFactory().ServiceState }, ct);
+            return;
+        }
+
         // Fail closed: without a recorded publisher nobody gets data.
         var publisher = PublisherInfo.Load();
         if (publisher is null || string.IsNullOrEmpty(publisher.Sid))
@@ -118,13 +132,6 @@ public sealed class StatusPipeServer : IDisposable
         {
             _log("pipe: отклонён клиент с чужим SID");
             await WriteAsync(pipe, new StatusResponse { Error = "denied" }, ct);
-            return;
-        }
-
-        var request = await ReadRequestAsync(pipe, ct);
-        if (request is null || request.V != PipeProtocol.Version)
-        {
-            await WriteAsync(pipe, new StatusResponse { Error = "bad-request" }, ct);
             return;
         }
 

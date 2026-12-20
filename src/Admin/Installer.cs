@@ -401,7 +401,7 @@ public static class Installer
         var wait = Stopwatch.StartNew();
         while (wait.Elapsed < TimeSpan.FromSeconds(20))
         {
-            if (StatusPipeClient.Query(PipeProtocol.CmdStatus, timeoutMs: 1000)?.ServiceState == "running")
+            if (StatusPipeClient.Query(PipeProtocol.CmdReady, timeoutMs: 1000)?.ServiceState == "running")
                 return;
             Thread.Sleep(250);
         }

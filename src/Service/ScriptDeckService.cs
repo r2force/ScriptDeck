@@ -41,7 +41,8 @@ public sealed class ScriptDeckService : ServiceBase
             return;
         }
 
-        // SessionLogoff / SessionShutdown: intentionally ignored for v1 (waived requirement).
+        if (changeReason.Reason == SessionChangeReason.SessionLogoff)
+            _host?.OnSessionLogoff(changeReason.SessionId); // bookkeeping only; no script
         ServiceLogger.Info($"Событие сессии проигнорировано: {changeReason.Reason}");
     }
 }
