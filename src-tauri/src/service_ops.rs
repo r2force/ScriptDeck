@@ -530,15 +530,18 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
-    use std::sync::Arc;
+    use std::rc::Rc;
 
     /// Scripted tool: records every invocation and answers from a
     /// responder over a mutable state map.
+    /// Signature of the scripted answers a FakeTool gives.
+    type Responder =
+        Box<dyn Fn(&str, &[String], &HashMap<String, String>) -> Result<ToolOutput, String>>;
+
     struct FakeTool {
         calls: RefCell<Vec<String>>,
         state: RefCell<HashMap<String, String>>,
-        responder:
-            Box<dyn Fn(&str, &[String], &HashMap<String, String>) -> Result<ToolOutput, String>>,
+        responder: Responder,
     }
 
     impl FakeTool {
@@ -638,15 +641,15 @@ mod tests {
             if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
                 return Ok(sc_query_output(&get("query")));
             }
-            if program == "sc.exe" && args.first().map(String::as_str) == Some("delete") {
-                if get("delete") == "fail" {
-                    return Ok(ToolOutput {
-                        success: false,
-                        code: 1072,
-                        stdout: String::new(),
-                        stderr: "FAILED 1072: MARKED_FOR_DELETE".into(),
-                    });
-                }
+            if program == "sc.exe" && args.first().map(String::as_str) == Some("delete")
+                && get("delete") == "fail"
+            {
+                return Ok(ToolOutput {
+                    success: false,
+                    code: 1072,
+                    stdout: String::new(),
+                    stderr: "FAILED 1072: MARKED_FOR_DELETE".into(),
+                });
             }
             Ok(ok_output())
         })
@@ -730,7 +733,7 @@ mod tests {
         let source = dir.path().join("ScriptDeck.exe");
         fs::write(&source, b"exe").unwrap();
         let layout = test_layout(dir.path());
-        let counter = Arc::new(Cell::new(0u32));
+        let counter = Rc::new(Cell::new(0u32));
         let counter_for_tool = counter.clone();
         let tool = FakeTool::new(move |program, args, _| {
             if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
@@ -789,7 +792,7 @@ mod tests {
         let source = dir.path().join("ScriptDeck.exe");
         fs::write(&source, b"exe").unwrap();
         let layout = test_layout(dir.path());
-        let counter = Arc::new(Cell::new(0u32));
+        let counter = Rc::new(Cell::new(0u32));
         let counter_for_tool = counter.clone();
         let tool = FakeTool::new(move |program, args, _| {
             if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
@@ -819,9 +822,9 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let layout = test_layout(dir.path());
         fs::create_dir_all(&layout.install_dir).unwrap();
-        fs::write(&layout.service_exe(), b"exe").unwrap();
+        fs::write(layout.service_exe(), b"exe").unwrap();
         fs::write(layout.marker(), root.to_string_lossy().as_bytes()).unwrap();
-        let counter = Arc::new(Cell::new(0u32));
+        let counter = Rc::new(Cell::new(0u32));
         let counter_for_tool = counter.clone();
         let tool = FakeTool::new(move |program, args, _| {
             if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
@@ -853,7 +856,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = test_layout(dir.path());
         fs::create_dir_all(&layout.install_dir).unwrap();
-        fs::write(&layout.service_exe(), b"exe").unwrap();
+        fs::write(layout.service_exe(), b"exe").unwrap();
         let tool = scripted_tool();
         tool.set("query", "running"); // never leaves Running
         let err = uninstall(&tool, dir.path(), &layout, fast_waits()).unwrap_err();
@@ -869,7 +872,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = test_layout(dir.path());
         fs::create_dir_all(&layout.install_dir).unwrap();
-        fs::write(&layout.service_exe(), b"exe").unwrap();
+        fs::write(layout.service_exe(), b"exe").unwrap();
         let tool = FakeTool::new(|program, args, _| {
             if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
                 return Ok(sc_query_output("stopped"));
@@ -909,7 +912,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let layout = test_layout(dir.path());
         fs::create_dir_all(&layout.install_dir).unwrap();
-        fs::write(&layout.service_exe(), b"exe").unwrap();
+        fs::write(layout.service_exe(), b"exe").unwrap();
         fs::write(layout.marker(), root.to_string_lossy().as_bytes()).unwrap();
         let tool = scripted_tool();
         tool.set("query", "missing");
