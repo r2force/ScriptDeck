@@ -33,8 +33,10 @@ jobs:
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-test.log -Tail 120 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            Get-Content cargo-test.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
-            Select-String -Path cargo-test.log -Pattern '(?i)(^error|error:|failed|panic|could not|requires rustc|not found|fatal)' | Select-Object -Last 20 | ForEach-Object { Write-Host "::error title=Rust failure::$($_.Line -replace '%','%25')" }
+            $details = Get-Content cargo-test.log -Tail 120
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Rust test diagnostics::$message"
             exit $code
           }
           Get-Content cargo-test.log -Tail 25
