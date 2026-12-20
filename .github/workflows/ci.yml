@@ -23,22 +23,30 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Generate dependency lockfile
         if: hashFiles('Cargo.lock') == ''
-        run: cargo generate-lockfile
+        shell: pwsh
+        run: |
+          cargo generate-lockfile
+          "LOCK_BOOTSTRAP=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Publish lockfile for bootstrap
+        if: env.LOCK_BOOTSTRAP == '1'
         shell: pwsh
         run: |
           # One-shot bootstrap aid: artifact downloads are not reachable
           # from every environment, so a generated-but-untracked lock
           # travels back through check annotations until it is committed.
-          git ls-files --error-unmatch Cargo.lock *> $null
-          if ($LASTEXITCODE -eq 0) { Write-Host 'Cargo.lock is tracked; nothing to publish.'; exit 0 }
-          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('Cargo.lock'))
-          $chunk = 60000
-          $total = [Math]::Ceiling($b64.Length / $chunk)
-          for ($i = 0; $i -lt $total; $i++) {
-            $start = $i * $chunk
-            $len = [Math]::Min($chunk, $b64.Length - $start)
-            Write-Host "::notice title=Cargo.lock chunk $($i + 1)/$total::LOCKCHUNK:$($i + 1):$total:$($b64.Substring($start, $len))"
+          try {
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
+            $chunk = 60000
+            $total = [int][Math]::Ceiling($b64.Length / $chunk)
+            for ($i = 1; $i -le $total; $i++) {
+              $start = ($i - 1) * $chunk
+              $len = [Math]::Min($chunk, $b64.Length - $start)
+              Write-Host "::notice title=Cargo.lock chunk $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+            }
+            Write-Host "Published $total chunk(s), $($b64.Length) base64 chars."
+          } catch {
+            Write-Host "::error title=Lock publish failed::$($_.Exception.Message)"
+            exit 1
           }
       - name: Format Rust sources
         shell: pwsh
