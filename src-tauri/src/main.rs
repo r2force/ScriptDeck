@@ -6,6 +6,16 @@ use deck_scheduler::{CronExpression, ScheduledButton, Scheduler};
 use std::{sync::{mpsc::{sync_channel, Receiver, SyncSender, TrySendError}, Arc, Mutex}, thread, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
+#[cfg(windows)]
+mod windows_service;
+#[cfg(not(windows))]
+mod windows_service {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Status { pub installed: bool, pub running: bool }
+    pub fn status() -> Status { Status { installed: false, running: false } }
+    pub fn request_elevation(_: &std::path::Path, _: bool) -> Result<(), String> { Err("Регистрация службы поддерживается только в Windows".into()) }
+}
 
 struct AppState { paths: PortablePaths, runs: Mutex<Vec<RunRecord>> }
 
@@ -43,6 +53,19 @@ fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
     app.state::<Arc<RunManager>>().cancel(button_id)
 }
 
+#[tauri::command]
+fn service_status() -> windows_service::Status { windows_service::status() }
+
+#[tauri::command]
+fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    windows_service::request_elevation(&state.paths.root, true)
+}
+
+#[tauri::command]
+fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    windows_service::request_elevation(&state.paths.root, false)
+}
+
 const QUEUE_CAPACITY: usize = 64;
 const SCHEDULER_WORKERS: usize = 4;
 
@@ -68,6 +91,10 @@ fn start_scheduler(app: AppHandle, root: std::path::PathBuf) {
 fn scheduler_loop(app: AppHandle, root: std::path::PathBuf, tx: SyncSender<Uuid>) {
     let mut scheduler = Scheduler::default();
     loop {
+        if windows_service::status().running {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         if let Ok(deck) = load_deck(&root.join("config/deck.json")) {
             let now = Local::now();
             let buttons: Vec<ScheduledButton> = deck.buttons.iter().filter_map(|b| b.cron.as_ref().map(|cron| ScheduledButton { id: b.id, cron: cron.clone(), enabled: b.enabled })).collect();
@@ -100,6 +127,26 @@ fn scheduler_worker(app: AppHandle, root: std::path::PathBuf, rx: Arc<Mutex<Rece
 }
 
 fn main() {
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|arg| arg == "--service") {
+            if let Err(error) = windows_service::run_service() {
+                windows_service::report_elevated_result(&Err(error));
+                std::process::exit(2);
+            }
+            return;
+        }
+        let install = args.iter().any(|arg| arg == "--install-service");
+        let uninstall = args.iter().any(|arg| arg == "--uninstall-service");
+        if install || uninstall {
+            let root = args.windows(2).find(|pair| pair[0] == "--root").map(|pair| std::path::PathBuf::from(&pair[1]));
+            let result = root.ok_or("Не указан каталог данных приложения").and_then(|root| windows_service::elevated_action(install, &root));
+            windows_service::report_elevated_result(&result);
+            if result.is_err() { std::process::exit(1); }
+            return;
+        }
+    }
     let exe = std::env::current_exe().expect("cannot resolve executable path");
     let paths = PortablePaths::beside(&exe).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) });
     let scheduler_root = paths.root.clone();
@@ -107,7 +154,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { paths, runs: Mutex::new(Vec::new()) })
         .manage(Arc::new(RunManager::default()))
-        .invoke_handler(tauri::generate_handler![get_deck, put_deck, get_runs, preview_cron, run_button, cancel_button])
+        .invoke_handler(tauri::generate_handler![get_deck, put_deck, get_runs, preview_cron, run_button, cancel_button, service_status, install_service, uninstall_service])
         .setup(move |app| {
             let window = app.get_webview_window("main").ok_or("main window missing")?;
             window.set_title("ScriptDeck")?;
