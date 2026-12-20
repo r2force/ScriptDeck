@@ -26,6 +26,7 @@ public sealed class ServiceViewModel : ObservableObject
     private ServiceDisplayState _state = ServiceDisplayState.Unknown;
     private bool _busy;
     private bool _schedulerReady;
+    private string? _configuredAccount;
     private bool _refreshing;
     private bool _packageReady;
     private string _packageLocationText = "Проверка распакованного комплекта…";
@@ -96,7 +97,8 @@ public sealed class ServiceViewModel : ObservableObject
         _ => "Служба: ?",
     };
 
-    public string AccountText => ServiceNames.VirtualAccount;
+    public string AccountText => _configuredAccount ?? (State == ServiceDisplayState.NotInstalled
+        ? $"После установки: {ServiceNames.VirtualAccount}" : "Не удалось определить");
 
     public string AccountHint =>
         "Малопривилегированная виртуальная учётная запись службы (не LocalSystem). " +
@@ -151,9 +153,11 @@ public sealed class ServiceViewModel : ObservableObject
                 var state = ServiceAdminController.QueryState();
                 var ready = state == ServiceDisplayState.Running &&
                     StatusPipeClient.Query(PipeProtocol.CmdReady)?.ServiceState == "running";
-                return (state, ready);
+                return (state, ready, account: ServiceAdminController.QueryConfiguredAccount());
             });
             _schedulerReady = result.ready;
+            _configuredAccount = result.account;
+            OnPropertyChanged(nameof(AccountText));
             State = result.state;
             OnPropertyChanged(nameof(StateText));
             OnPropertyChanged(nameof(PillText));

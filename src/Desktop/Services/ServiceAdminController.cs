@@ -39,6 +39,20 @@ public static class ServiceAdminController
         }
     }
 
+    public static string? QueryConfiguredAccount()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                $@"SYSTEM\CurrentControlSet\Services\{ServiceNames.ServiceName}");
+            return key?.GetValue("ObjectName") as string;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            return null;
+        }
+    }
+
     public static bool IsInstalled() => QueryState() is ServiceDisplayState.Running or ServiceDisplayState.Stopped;
 
     public static bool IsInstalledLocation() =>
