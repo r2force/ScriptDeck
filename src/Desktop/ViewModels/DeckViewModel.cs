@@ -271,7 +271,7 @@ public sealed class DeckViewModel : ObservableObject
             RunStatus.Timeout => $"{button.Label}: превышен тайм-аут",
             RunStatus.PolicyBlocked => $"{button.Label}: запрещено политикой ExecutionPolicy",
             RunStatus.Rejected => $"{button.Label}: уже выполняется",
-            _ => $"{button.Label}: ошибка (код {outcome.ExitCode?.ToString() ?? \"—\"})",
+            _ => $"{button.Label}: ошибка (код {outcome.ExitCode?.ToString() ?? "—"})",
         });
     }
 
