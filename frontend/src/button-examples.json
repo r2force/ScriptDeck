@@ -1,0 +1,9 @@
+[
+  {"name":"Резервная копия","icon":0,"color":0,"shell":"PowerShell","command":".\\scripts\\backup.ps1","cron":"0 20 * * *","active":true,"timeout":300,"dir":".","ask":false},
+  {"name":"Очистка Temp","icon":1,"color":1,"shell":"PowerShell","command":".\\scripts\\clean.ps1","cron":"0 9 * * 1","active":true,"timeout":300,"dir":".","ask":false},
+  {"name":"Проверка сети","icon":2,"color":2,"shell":"cmd","command":"ipconfig","cron":"","active":true,"timeout":300,"dir":".","ask":false},
+  {"name":"Синхронизация","icon":3,"color":3,"shell":"PowerShell","command":".\\scripts\\sync.ps1","cron":"*/30 * * * *","active":true,"timeout":300,"dir":".","ask":false},
+  {"name":"Перезапуск сервера","icon":4,"color":4,"shell":"PowerShell","command":".\\scripts\\restart.ps1","cron":"","active":true,"timeout":300,"dir":".","ask":true},
+  {"name":"Место на диске","icon":5,"color":5,"shell":"PowerShell","command":"Get-PSDrive","cron":"","active":true,"timeout":300,"dir":".","ask":false},
+  {"name":"Сборка проекта","icon":6,"color":6,"shell":"cmd","command":"npm run build","cron":"","active":true,"timeout":300,"dir":".","ask":false}
+]
