@@ -70,8 +70,13 @@ public sealed class MainViewModel : ObservableObject
 
         Journal = new JournalViewModel();
         Deck = new DeckViewModel(dialogs, Journal, ShowToast);
-        Schedule = new ScheduleViewModel(Deck, dialogs, ShowToast);
         Service = new ServiceViewModel(ShowToast);
+        Schedule = new ScheduleViewModel(Deck, dialogs, ShowToast);
+        Service.PropertyChanged += (_, evt) =>
+        {
+            if (evt.PropertyName == nameof(ServiceViewModel.State))
+                Schedule.Refresh();
+        };
         Settings = new SettingsViewModel(Deck, dialogs, ShowToast);
         Plan = new PlanViewModel();
 
@@ -124,6 +129,8 @@ public sealed class MainViewModel : ObservableObject
             if (SetProperty(ref _currentPage, value))
             {
                 OnPropertyChanged(nameof(PageTitle));
+                if (value == AppPage.Schedule)
+                    Schedule.Refresh();
                 foreach (var item in NavItems)
                     item.IsSelected = item.Page == value;
             }

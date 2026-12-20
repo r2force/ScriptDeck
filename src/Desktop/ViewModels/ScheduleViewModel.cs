@@ -78,6 +78,8 @@ public sealed class ScheduleViewModel : ObservableObject
     private readonly IDialogService _dialogs;
     private readonly Action<string> _toast;
     private bool _isInSync;
+    private bool _syncUnavailable;
+    private bool _serviceInstalled;
     private int _scheduledCount;
 
     public ScheduleViewModel(DeckViewModel deck, IDialogService dialogs, Action<string> toast)
@@ -88,7 +90,7 @@ public sealed class ScheduleViewModel : ObservableObject
 
         _deck.DeckChanged += Refresh;
         RefreshCommand = new RelayCommand(Refresh);
-        PublishCommand = new AsyncRelayCommand(PublishAsync, () => ServiceAdminController.IsInstalled());
+        PublishCommand = new AsyncRelayCommand(PublishAsync, () => ServiceInstalled);
         AddCommand = new RelayCommand(AddSchedule);
         EditRowCommand = new RelayCommand<ScheduleRowViewModel>(row =>
         {
@@ -122,13 +124,13 @@ public sealed class ScheduleViewModel : ObservableObject
         private set => SetProperty(ref _scheduledCount, value);
     }
 
-    public string SyncText => ServiceAdminController.IsInstalled()
-        ? IsInSync
-            ? "Расписания опубликованы и совпадают с панелью"
-            : "Есть несинхронизированные изменения"
-        : "Служба не установлена — фоновых заданий нет";
+    public string SyncText => !ServiceInstalled
+        ? "Служба не установлена или недоступна"
+        : _syncUnavailable
+            ? "Не удалось проверить опубликованную копию"
+            : IsInSync ? "Расписания опубликованы и совпадают с панелью" : "Есть несинхронизированные изменения";
 
-    public bool ServiceInstalled => ServiceAdminController.IsInstalled();
+    public bool ServiceInstalled => _serviceInstalled;
 
     public void Refresh()
     {
@@ -137,6 +139,7 @@ public sealed class ScheduleViewModel : ObservableObject
             Rows.Add(new ScheduleRowViewModel(b, _deck.Document));
 
         ScheduledCount = Rows.Count;
+        _serviceInstalled = ServiceAdminController.IsInstalled();
         IsInSync = ComputeInSync();
         OnPropertyChanged(nameof(SyncText));
         OnPropertyChanged(nameof(ServiceInstalled));
@@ -145,19 +148,15 @@ public sealed class ScheduleViewModel : ObservableObject
 
     private bool ComputeInSync()
     {
+        _syncUnavailable = false;
         try
         {
-            if (!File.Exists(DataPaths.DefinitionsFile))
-                return false;
             var published = File.ReadAllText(DataPaths.DefinitionsFile);
             return DefinitionExport.IsInSync(_deck.Document, published);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
+            _syncUnavailable = true;
             return false;
         }
     }
