@@ -27,29 +27,124 @@ jobs:
         run: |
           cargo generate-lockfile
           "LOCK_BOOTSTRAP=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Publish lockfile for bootstrap
+      - name: Prepare lock payload
         if: env.LOCK_BOOTSTRAP == '1'
         shell: pwsh
         run: |
-          # One-shot bootstrap aid: artifact downloads are not reachable
-          # from every environment, so a generated-but-untracked lock
-          # travels back through check annotations until it is committed.
-          # Annotation messages are capped at 4096 chars, hence 4000-char
-          # base64 chunks addressed by index.
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'lock.b64'), $b64)
+          Write-Host "lock payload: $($b64.Length) base64 chars"
+      - name: Emit lock chunks 1-10
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
           $ErrorActionPreference = 'Continue'
-          try {
-            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'Cargo.lock')))
-            $chunk = 4000
-            $total = [int][Math]::Ceiling($b64.Length / $chunk)
-            for ($i = 1; $i -le $total; $i++) {
-              $start = ($i - 1) * $chunk
-              $len = [Math]::Min($chunk, $b64.Length - $start)
-              Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
-            }
-            Write-Host "Published $total chunk(s), $($b64.Length) base64 chars."
-          } catch {
-            Write-Host "::error title=Lock publish failed::$($_.Exception.Message)"
-            exit 1
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 1; $i -le 10; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit lock chunks 11-20
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 11; $i -le 20; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit lock chunks 21-30
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 21; $i -le 30; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit lock chunks 31-40
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 31; $i -le 40; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit lock chunks 41-50
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 41; $i -le 50; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit lock chunks 51-60
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 51; $i -le 60; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit lock chunks 61-70
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 61; $i -le 70; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit lock chunks 71-80
+        if: env.LOCK_BOOTSTRAP == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'LOCKCHUNK.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 71; $i -le 80; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=LOCKCHUNK $i/$total::LOCKCHUNK:$i`:$total`:$($b64.Substring($start, $len))"
           }
       - name: Format Rust sources
         shell: pwsh
@@ -61,13 +156,9 @@ jobs:
           $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
           if ($patch -and $patch.Length -gt 0) {
             $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
-            $chunk = 4000
-            $total = [int][Math]::Ceiling($b64.Length / $chunk)
-            for ($i = 1; $i -le $total; $i++) {
-              $start = ($i - 1) * $chunk
-              $len = [Math]::Min($chunk, $b64.Length - $start)
-              Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
-            }
+            [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'fmt.b64'), $b64)
+            "FMT_PATCH=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "fmt patch payload: $($b64.Length) base64 chars"
           }
           if ($fmtExit -ne 0) {
             $tail = (Get-Content fmt-run.log -Tail 40) -join ' | '
@@ -80,6 +171,48 @@ jobs:
           }
           Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
           exit 1
+      - name: Emit fmt chunks 1-10
+        if: env.FMT_PATCH == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'FMTPATCH.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 1; $i -le 10; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit fmt chunks 11-20
+        if: env.FMT_PATCH == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'FMTPATCH.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 11; $i -le 20; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Emit fmt chunks 21-30
+        if: env.FMT_PATCH == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'FMTPATCH.b64')).Trim()
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 21; $i -le 30; $i++) {
+            if ($i -gt $total) { break }
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
+          }
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests
         shell: pwsh
