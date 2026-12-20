@@ -83,7 +83,7 @@ public sealed class HistoryStore : IDisposable
             FinishedUtc = outcome.FinishedUtc,
             DurationMs = (long)outcome.Duration.TotalMilliseconds,
             ExitCode = outcome.ExitCode,
-            Error = Truncate(outcome.Error, 2000),
+            Error = outcome.Error is null ? null : outcome.Status.ToString(),
         });
     }
 

@@ -22,7 +22,7 @@ public sealed class SchedulerHost : IDisposable
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(15);
 
     private readonly DefinitionStore _definitions = new();
-    private readonly Dictionary<Guid, DateTimeOffset?> _nextCron = new();
+    private readonly Dictionary<Guid, (string Expression, int Version, string Zone, DateTimeOffset? At)> _nextCron = new();
     private readonly object _gate = new();
 
     private Channel<WorkItem>? _channel;
@@ -58,13 +58,16 @@ public sealed class SchedulerHost : IDisposable
         }
         catch (Exception ex)
         {
-            ServiceLogger.Error("Не удалось открыть базу состояния; расписание отключено", ex);
+            ServiceLogger.Error("Не удалось открыть базу состояния; запуск невозможен", ex);
+            ServiceHostAccess.StateStore = null;
+            _state?.Dispose();
             _state = null;
+            throw;
         }
 
         _channel = Channel.CreateBounded<WorkItem>(new BoundedChannelOptions(QueueCapacity)
         {
-            FullMode = BoundedChannelFullMode.DropWrite,
+            FullMode = BoundedChannelFullMode.Wait,
         });
 
         _pipe = new StatusPipeServer(BuildStatusResponse, ServiceLogger.Info);
@@ -75,6 +78,8 @@ public sealed class SchedulerHost : IDisposable
         catch (Exception ex)
         {
             ServiceLogger.Error("Не удалось запустить pipe статуса", ex);
+            Stop();
+            throw;
         }
 
         RunBootCheck();
@@ -126,11 +131,18 @@ public sealed class SchedulerHost : IDisposable
         }
     }
 
+    private DateTime _nextPurgeUtc;
+
     private void Tick()
     {
         var defs = _definitions.Load();
         var now = DateTimeOffset.Now;
-        _lastTickUtc = DateTime.UtcNow;
+        var zone = TimeZoneInfo.Local;
+        if (now.UtcDateTime >= _nextPurgeUtc)
+        {
+            _state?.PurgeExpiredSafe();
+            _nextPurgeUtc = now.UtcDateTime.AddDays(1);
+        }
 
         var scheduled = defs.Buttons.Where(b => b.Trigger == TriggerKind.Cron).ToList();
 
@@ -145,27 +157,33 @@ public sealed class SchedulerHost : IDisposable
                 if (!CronHelper.TryValidate(button.Cron, out _, out var cron) || cron is null)
                     continue;
 
-                if (!_nextCron.TryGetValue(button.Id, out var next))
+                if (!_nextCron.TryGetValue(button.Id, out var cached) ||
+                    cached.Expression != button.Cron || cached.Version != button.DefinitionVersion || cached.Zone != zone.Id)
                 {
-                    next = cron.GetNextOccurrence(now, TimeZoneInfo.Local);
-                    _nextCron[button.Id] = next;
+                    var next = cron.GetNextOccurrence(now, zone);
+                    _nextCron[button.Id] = (button.Cron!, button.DefinitionVersion, zone.Id, next);
                     _state?.SetScheduleState(button.Id, null, next?.UtcDateTime, button.DefinitionVersion);
                     continue;
                 }
 
-                if (next is null || now < next.Value)
+                var due = cached.At;
+                if (due is null || now < due.Value)
                     continue;
 
-                var occurrence = next.Value;
+                var occurrence = due.Value;
                 // Missed occurrences while the machine was off/asleep are skipped by default
                 // (plan §7): the next occurrence is always computed after "now".
-                var after = cron.GetNextOccurrence(now.AddSeconds(1), TimeZoneInfo.Local);
-                _nextCron[button.Id] = after;
+                var after = cron.GetNextOccurrence(now, zone);
+                _nextCron[button.Id] = (cached.Expression, cached.Version, cached.Zone, after);
                 _state?.SetScheduleState(button.Id, occurrence.UtcDateTime, after?.UtcDateTime, button.DefinitionVersion);
 
-                Enqueue(button, RunSource.Cron, occurrence.UtcDateTime.ToString("O"));
+                if (now - occurrence < TickInterval + TickInterval)
+                    Enqueue(button, RunSource.Cron, occurrence.UtcDateTime.ToString("O"));
+                else
+                    ServiceLogger.Info($"Пропущено просроченное расписание: {button.Label}");
             }
         }
+        _lastTickUtc = now.UtcDateTime;
     }
 
     private void Enqueue(ScriptButton button, RunSource source, string occurrenceId)
@@ -196,7 +214,12 @@ public sealed class SchedulerHost : IDisposable
             {
                 while (reader.TryRead(out var item))
                 {
-                    await ExecuteAsync(item, ct);
+                    ct.ThrowIfCancellationRequested();
+                    try { await ExecuteAsync(item, ct); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        ServiceLogger.Error("Не удалось обработать задание", ex);
+                    }
                 }
             }
         }
@@ -318,7 +341,10 @@ public sealed class SchedulerHost : IDisposable
 
         return new StatusResponse
         {
-            ServiceState = "running",
+            ServiceState = _state is not null && _loop is { IsCompleted: false } &&
+                _workers.Length == WorkerCount && _workers.All(worker => !worker.IsCompleted) &&
+                _lastTickUtc is { } tick && DateTime.UtcNow - tick < TimeSpan.FromMinutes(1)
+                ? "running" : "degraded",
             ScheduledTasks = defs.Buttons.Count(b => b.Trigger != TriggerKind.Manual),
             LastTickUtc = _lastTickUtc,
             NextOccurrenceUtc = nextUtc,
@@ -332,11 +358,14 @@ public sealed class SchedulerHost : IDisposable
 
         try
         {
-            Task.Delay(TimeSpan.FromSeconds(1)).Wait();
             var all = new List<Task>(_workers);
             if (_loop is not null)
                 all.Add(_loop);
-            Task.WaitAll(all.ToArray(), TimeSpan.FromSeconds(12));
+            if (!Task.WaitAll(all.ToArray(), TimeSpan.FromSeconds(12)))
+            {
+                ServiceLogger.Error("Планировщик не завершился в срок; ожидаем освобождения ресурсов");
+                Task.WaitAll(all.ToArray());
+            }
         }
         catch (AggregateException)
         {

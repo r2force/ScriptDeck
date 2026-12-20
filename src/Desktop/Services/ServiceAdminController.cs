@@ -24,10 +24,12 @@ public static class ServiceAdminController
             {
                 ServiceControllerStatus.Running => ServiceDisplayState.Running,
                 ServiceControllerStatus.Stopped => ServiceDisplayState.Stopped,
+                ServiceControllerStatus.StartPending => ServiceDisplayState.Starting,
+                ServiceControllerStatus.StopPending => ServiceDisplayState.Stopping,
                 _ => ServiceDisplayState.Unknown,
             };
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 1060 })
         {
             return ServiceDisplayState.NotInstalled;
         }
@@ -37,7 +39,7 @@ public static class ServiceAdminController
         }
     }
 
-    public static bool IsInstalled() => QueryState() != ServiceDisplayState.NotInstalled;
+    public static bool IsInstalled() => QueryState() is ServiceDisplayState.Running or ServiceDisplayState.Stopped;
 
     public static bool IsInstalledLocation() =>
         AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)
@@ -57,8 +59,12 @@ public static class ServiceAdminController
 
     /// <summary>Launch elevated Admin with the given arguments; returns its exit code
     /// (-1 when the user cancelled the UAC prompt).</summary>
-    public static int RunAdmin(string arguments)
+    public static int RunAdmin(string arguments) => RunAdminAsync(arguments).GetAwaiter().GetResult();
+
+    public static async Task<int> RunAdminAsync(string arguments)
     {
+        if (arguments is "install" or "update")
+            PackageValidator.Verify(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..")));
         var exe = FindAdminExe()
             ?? throw new InvalidOperationException(
                 "ScriptDeck.Admin.exe не найден. Распакуйте пакет целиком (Desktop, Service, Admin рядом).");
@@ -75,7 +81,7 @@ public static class ServiceAdminController
         {
             using var process = Process.Start(psi)
                 ?? throw new InvalidOperationException("Не удалось запустить Admin.");
-            process.WaitForExit();
+            await process.WaitForExitAsync().ConfigureAwait(false);
             return process.ExitCode;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)

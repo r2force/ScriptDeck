@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows.Input;
@@ -35,6 +36,9 @@ public sealed class DeckViewModel : ObservableObject
                 "Файл настроек повреждён и не был перезаписан. " +
                 "Открыта пустая панель; исходный файл пока не изменён.");
         }
+
+        if (_store.IsReadOnly)
+            toast("Файл панели недоступен или создан более новой версией. Изменения отключены.");
 
         _columns = _doc.Columns;
         _rows = _doc.Rows;
@@ -82,7 +86,7 @@ public sealed class DeckViewModel : ObservableObject
         get => _doc.Settings.ConfirmManualRuns;
         set
         {
-            if (_doc.Settings.ConfirmManualRuns == value)
+            if (_store.IsReadOnly || _doc.Settings.ConfirmManualRuns == value)
                 return;
             _doc.Settings.ConfirmManualRuns = value;
             Save();
@@ -111,6 +115,7 @@ public sealed class DeckViewModel : ObservableObject
     private void Save()
     {
         _store.Save(_doc);
+        DeckChanged?.Invoke();
     }
 
     /// <summary>Click on a cell: add / edit (in edit mode) / run.</summary>
@@ -142,6 +147,8 @@ public sealed class DeckViewModel : ObservableObject
 
     private void EditNew(int row, int column, TriggerKind presetTrigger)
     {
+        if (_store.IsReadOnly)
+            return;
         var button = DeckOps.CreateDefault(row, column);
         if (presetTrigger != TriggerKind.Manual)
         {
@@ -156,63 +163,53 @@ public sealed class DeckViewModel : ObservableObject
 
         if (result.Saved is not null)
         {
-            _doc.Buttons.Add(result.Saved);
-            Save();
-            RebuildCells();
-            _toast("Кнопка сохранена");
+            var candidate = CloneDocument();
+            candidate.Buttons.Add(result.Saved);
+            if (Commit(candidate))
+                _toast("Кнопка сохранена");
         }
     }
 
     private void EditExisting(KeyCellViewModel cell)
     {
-        var result = _dialogs.EditKey(cell.Button, isNew: false);
-        if (result is null)
-            return;
-
-        if (result.Deleted)
-        {
-            DeleteButton(cell.Button!);
-            return;
-        }
-
-        if (result.Saved is not null)
-        {
-            Save();
-            RebuildCells();
-            _toast("Кнопка сохранена");
-        }
+        if (cell.Button is not null)
+            EditButton(cell.Button);
     }
 
-    /// <summary>Used by the schedule page when a button must be edited (any position).</summary>
-    public void EditButton(ScriptButton button) =>
-        EditExisting(new KeyCellViewModel(this, button, button.Row, button.Column, 0, true));
-
-    private void DeleteButton(ScriptButton button)
+    public void EditButton(ScriptButton button, TriggerKind presetTrigger = TriggerKind.Manual)
     {
-        if (!_dialogs.Confirm("Удалить кнопку?", button.Label, "Удалить"))
+        if (_store.IsReadOnly)
             return;
+        var candidate = CloneDocument();
+        var copy = candidate.Buttons.SingleOrDefault(b => b.Id == button.Id);
+        if (copy is null)
+            return;
+        var result = _dialogs.EditKey(copy, isNew: false, presetTrigger: presetTrigger);
+        if (result is null || (!result.Deleted && result.Saved is null))
+            return;
+        if (result.Deleted)
+            candidate.Buttons.Remove(copy);
+        if (Commit(candidate))
+            _toast(result.Deleted ? "Кнопка удалена" : "Кнопка сохранена");
+    }
 
-        _doc.Buttons.Remove(button);
-        if (button.ImageFile is not null)
+    private DeckDocument CloneDocument() => JsonSerializer.Deserialize<DeckDocument>(
+        JsonSerializer.Serialize(_doc, DeckStore.JsonOptions), DeckStore.JsonOptions)!;
+
+    public event Action? DeckChanged;
+
+    private bool Commit(DeckDocument candidate)
+    {
+        try { _store.Save(candidate); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            try
-            {
-                var path = Path.Combine(DataPaths.ImagesDir, button.ImageFile);
-                if (File.Exists(path))
-                    File.Delete(path);
-            }
-            catch (IOException)
-            {
-                // orphan image is harmless
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            _toast($"Не удалось сохранить панель: {ex.Message}");
+            return false;
         }
-
-        Save();
+        _doc = candidate;
         RebuildCells();
-        _toast("Кнопка удалена");
+        DeckChanged?.Invoke();
+        return true;
     }
 
     public async Task RunAsync(ScriptButton button)
@@ -244,6 +241,8 @@ public sealed class DeckViewModel : ObservableObject
 
     public void MoveCell(int fromRow, int fromColumn, int toRow, int toColumn)
     {
+        if (_store.IsReadOnly)
+            return;
         DeckOps.MoveCell(_doc, fromRow, fromColumn, toRow, toColumn);
         Save();
         RebuildCells();
@@ -251,6 +250,8 @@ public sealed class DeckViewModel : ObservableObject
 
     public async Task OpenSizeDialogAsync()
     {
+        if (_store.IsReadOnly)
+            return;
         var picked = _dialogs.PickSize(Columns, Rows);
         if (picked is null)
             return;
@@ -264,7 +265,7 @@ public sealed class DeckViewModel : ObservableObject
 
     public void ResetSamples()
     {
-        if (!_dialogs.Confirm("Сбросить панель?", "Все изменения кнопок будут потеряны.", "Сбросить"))
+        if (_store.IsReadOnly || !_dialogs.Confirm("Сбросить панель?", "Все изменения кнопок будут потеряны.", "Сбросить"))
             return;
 
         _doc = SampleDeck.Create();

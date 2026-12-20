@@ -95,17 +95,14 @@ public partial class App : Application
 
     /// <summary>Called by the main window after full initialization: in --smoke mode the app
     /// verifies it can load the panel and exits 0 — used by the CI smoke test.</summary>
-    public void NotifyReady()
+    public void NotifyReady(Action verify)
     {
         if (!_smokeMode)
             return;
-
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        timer.Tick += (_, _) =>
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
-            timer.Stop();
+            verify();
             Shutdown(0);
-        };
-        timer.Start();
+        }));
     }
 }

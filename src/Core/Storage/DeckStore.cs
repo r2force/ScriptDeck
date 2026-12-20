@@ -11,6 +11,8 @@ public enum DeckLoadStatus
     NotFound,
     /// <summary>The file exists but is not valid JSON. It must not be overwritten silently.</summary>
     Corrupted,
+    Unavailable,
+    UnsupportedVersion,
 }
 
 public sealed record DeckLoadResult(DeckDocument Document, DeckLoadStatus Status, string? Error = null);
@@ -42,10 +44,12 @@ public sealed class DeckStore
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
+    public bool IsReadOnly { get; private set; }
+
     public DeckLoadResult Load()
     {
-        if (!File.Exists(_path))
-            return new DeckLoadResult(new DeckDocument(), DeckLoadStatus.NotFound);
+        IsReadOnly = false;
+        _corruptPreserved = false;
 
         try
         {
@@ -57,6 +61,12 @@ public sealed class DeckStore
                 return new DeckLoadResult(new DeckDocument(), DeckLoadStatus.Corrupted, "Пустой файл конфигурации.");
             }
 
+            if (doc.Version > DeckDocument.CurrentVersion)
+            {
+                IsReadOnly = true;
+                return new DeckLoadResult(new DeckDocument(), DeckLoadStatus.UnsupportedVersion);
+            }
+
             Normalize(doc);
             return new DeckLoadResult(doc, DeckLoadStatus.Loaded);
         }
@@ -65,14 +75,21 @@ public sealed class DeckStore
             _corruptPreserved = true;
             return new DeckLoadResult(new DeckDocument(), DeckLoadStatus.Corrupted, ex.Message);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new DeckLoadResult(new DeckDocument(), DeckLoadStatus.Corrupted, ex.Message);
+            return new DeckLoadResult(new DeckDocument(), DeckLoadStatus.NotFound);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            IsReadOnly = true;
+            return new DeckLoadResult(new DeckDocument(), DeckLoadStatus.Unavailable, ex.Message);
         }
     }
 
     public void Save(DeckDocument doc)
     {
+        if (IsReadOnly)
+            throw new InvalidOperationException("Файл панели открыт только для чтения.");
         var dir = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);

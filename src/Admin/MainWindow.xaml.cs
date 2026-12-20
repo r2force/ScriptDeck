@@ -157,21 +157,17 @@ public partial class MainWindow : Window
                 var schedule = b.Trigger == TriggerKind.Cron
                     ? $"\r\ncron: {b.Cron}  —  {CronHelper.Describe(b.Cron)}"
                     : string.Empty;
-                var firstLine = b.Script.Split('\n')[0].Trim();
-                if (firstLine.Length > 100)
-                    firstLine = firstLine[..100] + "…";
-
                 items.Add(
                     $"{b.Label}\r\n" +
                     $"  запуск: {trigger}{schedule}\r\n" +
                     $"  интерпретатор: {b.Interpreter} · тайм-аут: {b.TimeoutSeconds} с\r\n" +
                     $"  каталог: {(string.IsNullOrWhiteSpace(b.WorkingDirectory) ? "(по умолчанию)" : b.WorkingDirectory)}\r\n" +
                     $"  права: служба {ServiceNames.VirtualAccount} (без ввода пользователя, Session 0)\r\n" +
-                    $"  скрипт: {firstLine}");
+                    $"  скрипт: {b.Script}");
             }
 
             if (items.Count == 0)
-                items.Add("Нет кнопок с расписанием — публиковать нечего.");
+                items.Add("Подтверждение пустого списка удалит все ранее опубликованные задания.");
 
             PublishList.ItemsSource = items;
             PublishPanel.Visibility = Visibility.Visible;

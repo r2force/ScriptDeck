@@ -11,6 +11,8 @@ public enum ServiceDisplayState
 {
     NotInstalled,
     Running,
+    Starting,
+    Stopping,
     Stopped,
     Unknown,
 }
@@ -28,11 +30,11 @@ public sealed class ServiceViewModel : ObservableObject
         _toast = toast;
 
         RefreshCommand = new RelayCommand(Refresh);
-        InstallCommand = new RelayCommand(() => RunOp("install"), () => !_busy);
-        UpdateCommand = new RelayCommand(() => RunOp("update"), () => !_busy && State != ServiceDisplayState.NotInstalled);
+        InstallCommand = new RelayCommand(() => RunOp("install"), () => !_busy && State == ServiceDisplayState.NotInstalled);
+        UpdateCommand = new RelayCommand(() => RunOp("update"), () => !_busy && State is (ServiceDisplayState.Running or ServiceDisplayState.Stopped));
         StartCommand = new RelayCommand(() => RunOp("start"), () => !_busy && State == ServiceDisplayState.Stopped);
         StopCommand = new RelayCommand(() => RunOp("stop"), () => !_busy && State == ServiceDisplayState.Running);
-        UninstallCommand = new RelayCommand(() => RunOp("uninstall"), () => !_busy && State != ServiceDisplayState.NotInstalled);
+        UninstallCommand = new RelayCommand(() => RunOp("uninstall"), () => !_busy && State is (ServiceDisplayState.Running or ServiceDisplayState.Stopped));
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _timer.Tick += (_, _) => Refresh();
@@ -75,7 +77,9 @@ public sealed class ServiceViewModel : ObservableObject
         ServiceDisplayState.NotInstalled => "Служба не установлена",
         ServiceDisplayState.Running => "Служба активна",
         ServiceDisplayState.Stopped => "Служба остановлена",
-        _ => "Состояние неизвестно",
+        ServiceDisplayState.Starting => "Служба запускается",
+        ServiceDisplayState.Stopping => "Служба останавливается",
+        _ => "Состояние недоступно",
     };
 
     public string PillText => State switch

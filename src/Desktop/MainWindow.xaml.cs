@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Media;
 using ScriptDeck.Desktop.Services;
 using ScriptDeck.Desktop.ViewModels;
 
@@ -21,8 +24,39 @@ public partial class MainWindow : Window
             viewModel.Schedule.Refresh();
             viewModel.Journal.Reload();
             if (Application.Current is App app)
-                app.NotifyReady();
+                app.NotifyReady(() =>
+                {
+                    if (viewModel.Deck.Cells.Count != viewModel.Deck.Rows * viewModel.Deck.Columns)
+                        throw new InvalidOperationException("Smoke: initial grid has the wrong number of cells.");
+                    (AppPage Page, UserControl View)[] views =
+                    [
+                        (AppPage.Dashboard, DashboardPage), (AppPage.Schedule, SchedulePage),
+                        (AppPage.Journal, JournalPage), (AppPage.Service, ServicePage),
+                        (AppPage.Plan, PlanPage), (AppPage.Settings, SettingsPage),
+                    ];
+                    foreach (var (page, view) in views)
+                    {
+                        viewModel.CurrentPage = page;
+                        UpdateLayout();
+                        if (!view.IsVisible || view.Content is not FrameworkElement)
+                            throw new InvalidOperationException($"Smoke: page {page} did not load.");
+                    }
+                    if (FindInstallButton(ServicePage)?.Command != viewModel.Service.InstallCommand)
+                        throw new InvalidOperationException("Smoke: install command is not bound.");
+                    Core.Storage.PackageValidator.Verify(System.IO.Path.GetFullPath(
+                        System.IO.Path.Combine(AppContext.BaseDirectory, "..")));
+                });
         };
+    }
+
+    private static Button? FindInstallButton(DependencyObject root)
+    {
+        if (root is Button button && AutomationProperties.GetAutomationId(button) == "InstallService")
+            return button;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (FindInstallButton(VisualTreeHelper.GetChild(root, i)) is { } found)
+                return found;
+        return null;
     }
 
     protected override void OnSourceInitialized(EventArgs e)

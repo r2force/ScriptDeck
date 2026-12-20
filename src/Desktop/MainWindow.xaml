@@ -99,7 +99,7 @@
 
         <!-- ================= content ================= -->
         <Grid Grid.Column="1" Margin="44,28,56,28">
-            <views:DashboardView>
+            <views:DashboardView x:Name="DashboardPage">
                 <views:DashboardView.Style>
                     <Style TargetType="views:DashboardView">
                         <Setter Property="Visibility" Value="Collapsed" />
@@ -112,7 +112,7 @@
                 </views:DashboardView.Style>
             </views:DashboardView>
 
-            <views:ScheduleView>
+            <views:ScheduleView x:Name="SchedulePage">
                 <views:ScheduleView.Style>
                     <Style TargetType="views:ScheduleView">
                         <Setter Property="Visibility" Value="Collapsed" />
@@ -125,7 +125,7 @@
                 </views:ScheduleView.Style>
             </views:ScheduleView>
 
-            <views:JournalView>
+            <views:JournalView x:Name="JournalPage">
                 <views:JournalView.Style>
                     <Style TargetType="views:JournalView">
                         <Setter Property="Visibility" Value="Collapsed" />
@@ -138,7 +138,7 @@
                 </views:JournalView.Style>
             </views:JournalView>
 
-            <views:ServiceView>
+            <views:ServiceView x:Name="ServicePage">
                 <views:ServiceView.Style>
                     <Style TargetType="views:ServiceView">
                         <Setter Property="Visibility" Value="Collapsed" />
@@ -151,7 +151,7 @@
                 </views:ServiceView.Style>
             </views:ServiceView>
 
-            <views:PlanView>
+            <views:PlanView x:Name="PlanPage">
                 <views:PlanView.Style>
                     <Style TargetType="views:PlanView">
                         <Setter Property="Visibility" Value="Collapsed" />
@@ -164,7 +164,7 @@
                 </views:PlanView.Style>
             </views:PlanView>
 
-            <views:SettingsView>
+            <views:SettingsView x:Name="SettingsPage">
                 <views:SettingsView.Style>
                     <Style TargetType="views:SettingsView">
                         <Setter Property="Visibility" Value="Collapsed" />

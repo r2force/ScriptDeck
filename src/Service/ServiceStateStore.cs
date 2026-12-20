@@ -9,7 +9,14 @@ namespace ScriptDeck.Service;
 /// </summary>
 public sealed class ServiceStateStore : IDisposable
 {
-    private readonly SqliteConnection _conn;
+    private readonly string _connectionString;
+
+    private SqliteConnection Open()
+    {
+        var connection = new SqliteConnection(_connectionString);
+        try { connection.Open(); return connection; }
+        catch { connection.Dispose(); throw; }
+    }
 
     public ServiceStateStore(string? dbPath = null)
     {
@@ -18,15 +25,15 @@ public sealed class ServiceStateStore : IDisposable
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        _conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString());
-        _conn.Open();
-        using (var pragma = _conn.CreateCommand())
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = path }.ToString();
+        using var connection = Open();
+        using (var pragma = connection.CreateCommand())
         {
             pragma.CommandText = "PRAGMA journal_mode=WAL;";
             pragma.ExecuteNonQuery();
         }
 
-        using var cmd = _conn.CreateCommand();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
             CREATE TABLE IF NOT EXISTS runs (
@@ -41,6 +48,7 @@ public sealed class ServiceStateStore : IDisposable
                 exit_code    INTEGER,
                 error        TEXT
             );
+            UPDATE runs SET error = status WHERE error IS NOT NULL AND error <> status;
             CREATE INDEX IF NOT EXISTS ix_runs_started ON runs(started_utc);
 
             CREATE TABLE IF NOT EXISTS dedup (
@@ -62,7 +70,8 @@ public sealed class ServiceStateStore : IDisposable
     /// <summary>Atomically reserves a run before it starts (plan §7). False = duplicate.</summary>
     public bool TryReserve(string key)
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText = "INSERT OR IGNORE INTO dedup (key, reserved_utc, outcome) VALUES ($k, $t, NULL);";
         cmd.Parameters.AddWithValue("$k", key);
         cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("O"));
@@ -71,7 +80,8 @@ public sealed class ServiceStateStore : IDisposable
 
     public void MarkReservation(string key, string outcome)
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText = "UPDATE dedup SET outcome = $o WHERE key = $k;";
         cmd.Parameters.AddWithValue("$o", outcome);
         cmd.Parameters.AddWithValue("$k", key);
@@ -80,7 +90,8 @@ public sealed class ServiceStateStore : IDisposable
 
     public long BeginRun(ScriptButton button, RunSource source)
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
             INSERT INTO runs (button_id, button_label, source, status, started_utc)
@@ -96,7 +107,8 @@ public sealed class ServiceStateStore : IDisposable
 
     public void FinishRun(long id, RunOutcome outcome)
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
             UPDATE runs SET
@@ -111,7 +123,7 @@ public sealed class ServiceStateStore : IDisposable
         cmd.Parameters.AddWithValue("$finished", outcome.FinishedUtc.ToString("O"));
         cmd.Parameters.AddWithValue("$duration", (long)outcome.Duration.TotalMilliseconds);
         cmd.Parameters.AddWithValue("$exit", outcome.ExitCode ?? (object)DBNull.Value);
-        cmd.Parameters.AddWithValue("$error", Truncate(outcome.Error, 1000) ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$error", outcome.Error is null ? (object)DBNull.Value : outcome.Status.ToString());
         cmd.Parameters.AddWithValue("$id", id);
         cmd.ExecuteNonQuery();
     }
@@ -119,10 +131,11 @@ public sealed class ServiceStateStore : IDisposable
     /// <summary>Called when the service stops with a run still marked Running — mark interrupted.</summary>
     public int MarkInterruptedRuns()
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
-            UPDATE runs SET status = 'Cancelled', error = 'Служба остановлена во время выполнения'
+            UPDATE runs SET status = 'Cancelled', error = 'Cancelled'
             WHERE status = 'Running';
             """;
         return cmd.ExecuteNonQuery();
@@ -130,7 +143,8 @@ public sealed class ServiceStateStore : IDisposable
 
     public IReadOnlyList<RunRecord> GetRecent(int limit = 50)
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
             SELECT id, button_id, button_label, source, status, started_utc, finished_utc, duration_ms, exit_code, error
@@ -163,7 +177,8 @@ public sealed class ServiceStateStore : IDisposable
 
     public void SetScheduleState(Guid taskId, DateTime? lastFireUtc, DateTime? nextFireUtc, int definitionVersion)
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
             INSERT INTO schedule_state (task_id, last_fire_utc, next_fire_utc, definition_version)
@@ -182,7 +197,8 @@ public sealed class ServiceStateStore : IDisposable
 
     public DateTime? GetNextFireUtc(Guid taskId)
     {
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT next_fire_utc FROM schedule_state WHERE task_id = $id;";
         cmd.Parameters.AddWithValue("$id", taskId.ToString());
         var value = cmd.ExecuteScalar();
@@ -194,7 +210,8 @@ public sealed class ServiceStateStore : IDisposable
     public void PurgeOld(DateTime? nowUtc = null)
     {
         var cutoff = (nowUtc ?? DateTime.UtcNow).Add(-TimeSpan.FromDays(30)).ToString("O");
-        using var cmd = _conn.CreateCommand();
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText = "DELETE FROM runs WHERE started_utc < $c;";
         cmd.Parameters.AddWithValue("$c", cutoff);
         cmd.ExecuteNonQuery();
@@ -202,8 +219,5 @@ public sealed class ServiceStateStore : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    private static string? Truncate(string? s, int max) =>
-        string.IsNullOrEmpty(s) ? s : s.Length <= max ? s : s[..max];
-
-    public void Dispose() => _conn.Dispose();
+    public void Dispose() { } // Each operation owns its connection.
 }

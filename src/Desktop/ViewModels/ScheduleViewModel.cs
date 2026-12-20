@@ -86,8 +86,9 @@ public sealed class ScheduleViewModel : ObservableObject
         _dialogs = dialogs;
         _toast = toast;
 
+        _deck.DeckChanged += Refresh;
         RefreshCommand = new RelayCommand(Refresh);
-        PublishCommand = new RelayCommand(Publish, () => ServiceAdminController.IsInstalled());
+        PublishCommand = new AsyncRelayCommand(PublishAsync, () => ServiceAdminController.IsInstalled());
         AddCommand = new RelayCommand(AddSchedule);
         EditRowCommand = new RelayCommand<ScheduleRowViewModel>(row =>
         {
@@ -161,11 +162,12 @@ public sealed class ScheduleViewModel : ObservableObject
         }
     }
 
-    private void Publish()
+    private async Task PublishAsync()
     {
+        string? pending = null;
         try
         {
-            var identity = WindowsIdentity.GetCurrent();
+            using var identity = WindowsIdentity.GetCurrent();
             var envelope = new PublishEnvelope
             {
                 Deck = _deck.Document,
@@ -174,19 +176,27 @@ public sealed class ScheduleViewModel : ObservableObject
             };
 
             Directory.CreateDirectory(DataPaths.LocalRoot);
-            var pending = DataPaths.PendingPublishFile;
+            pending = Path.Combine(DataPaths.LocalRoot, $"publish-{Guid.NewGuid():N}.json");
             File.WriteAllText(
                 pending,
                 System.Text.Json.JsonSerializer.Serialize(envelope, DeckStore.JsonOptions),
                 new UTF8Encoding(false));
 
-            var exit = ServiceAdminController.RunAdmin($"publish \"{pending}\"");
+            var exit = await Task.Run(() => ServiceAdminController.RunAdminAsync($"publish \"{pending}\""));
             Refresh();
-            _toast(exit == 0 ? "Расписания опубликованы" : $"Публикация не выполнена (код {exit})");
+            _toast(exit switch { 0 => "Расписания опубликованы", -1 => "Отменено в UAC", 2 => "Публикация отменена", _ => $"Публикация не выполнена (код {exit})" });
         }
         catch (Exception ex)
         {
             _toast($"Публикация: {ex.Message}");
+        }
+        finally
+        {
+            if (pending is not null)
+            {
+                try { File.Delete(pending); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
     }
 
@@ -203,11 +213,6 @@ public sealed class ScheduleViewModel : ObservableObject
         if (picked is null)
             return;
 
-        var result = _dialogs.EditKey(picked, isNew: false, presetTrigger: TriggerKind.Cron);
-        if (result?.Saved is not null)
-        {
-            _toast("Расписание сохранено — не забудьте опубликовать");
-            Refresh();
-        }
+        _deck.EditButton(picked, TriggerKind.Cron);
     }
 }

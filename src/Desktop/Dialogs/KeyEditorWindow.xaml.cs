@@ -20,7 +20,7 @@ public partial class KeyEditorWindow : Window
     private readonly ScriptButton _draft;
     private readonly bool _isNew;
     private readonly string _imagesDir;
-    private string? _originalImageFile;
+    private byte[]? _pendingImage;
     private string? _selectedIcon;
     private int _selectedColor;
     private bool _suppressTriggerEvent;
@@ -34,7 +34,6 @@ public partial class KeyEditorWindow : Window
         _draft = Clone(button);
         _imagesDir = DataPaths.ImagesDir;
         Directory.CreateDirectory(_imagesDir);
-        _originalImageFile = button.ImageFile;
 
         HeaderText.Text = isNew ? "Новая кнопка" : "Настройка кнопки";
         Title = HeaderText.Text;
@@ -99,6 +98,7 @@ public partial class KeyEditorWindow : Window
         _selectedIcon = icon.ToString();
         // Choosing a built-in icon replaces an imported picture (as in the mockup).
         _draft.ImageFile = null;
+        _pendingImage = null;
         RefreshSelectionVisuals();
         RefreshImagePreview();
     }
@@ -167,7 +167,7 @@ public partial class KeyEditorWindow : Window
             }
 
             bytes = new byte[fs.Length];
-            _ = fs.Read(bytes, 0, bytes.Length);
+            fs.ReadExactly(bytes);
         }
         catch (IOException ex)
         {
@@ -206,12 +206,12 @@ public partial class KeyEditorWindow : Window
                     side,
                     side));
 
-            var fileName = $"{_draft.Id:N}.png";
-            var target = Path.Combine(_imagesDir, fileName);
+            var fileName = $"{Guid.NewGuid():N}.png";
             var encoder = new PngBitmapEncoder(); // re-encoded, fixed square, no EXIF
             encoder.Frames.Add(BitmapFrame.Create(cropped));
-            using (var output = File.Create(target))
-                encoder.Save(output);
+            using var output = new MemoryStream();
+            encoder.Save(output);
+            _pendingImage = output.ToArray();
 
             _draft.ImageFile = fileName;
             ShowError(null);
@@ -234,7 +234,7 @@ public partial class KeyEditorWindow : Window
         }
 
         var path = Path.Combine(_imagesDir, _draft.ImageFile);
-        if (!File.Exists(path))
+        if (_pendingImage is null && !File.Exists(path))
         {
             ImagePreview.Visibility = Visibility.Collapsed;
             ImagePreview.Source = null;
@@ -246,7 +246,11 @@ public partial class KeyEditorWindow : Window
             var image = new BitmapImage();
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
-            image.UriSource = new Uri(path, UriKind.Absolute);
+            using var pending = _pendingImage is null ? null : new MemoryStream(_pendingImage);
+            if (pending is not null)
+                image.StreamSource = pending;
+            else
+                image.UriSource = new Uri(path, UriKind.Absolute);
             image.EndInit();
             ImagePreview.Source = image;
             ImagePreview.Visibility = Visibility.Visible;
@@ -365,36 +369,25 @@ public partial class KeyEditorWindow : Window
 
         ShowError(null);
 
-        if (_isNew)
-        {
-            // caller adds the draft to the deck
-            CopyFields(_draft, _original);
-            DialogResult = true;
-            Close();
-            return;
-        }
-
-        var changed = FieldsChanged(_original, _draft) || _originalImageFile != _draft.ImageFile;
-        CopyFields(_draft, _original);
-        if (changed)
-            _original.DefinitionVersion++;
-
-        // drop a replaced/removed picture file
-        if (_originalImageFile is not null && _originalImageFile != _draft.ImageFile)
+        if (_pendingImage is not null)
         {
             try
             {
-                var oldPath = Path.Combine(_imagesDir, _originalImageFile);
-                if (File.Exists(oldPath))
-                    File.Delete(oldPath);
+                Directory.CreateDirectory(_imagesDir);
+                using var output = new FileStream(Path.Combine(_imagesDir, _draft.ImageFile!), FileMode.CreateNew);
+                output.Write(_pendingImage);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-            }
-            catch (UnauthorizedAccessException)
-            {
+                ShowError($"Не удалось сохранить изображение: {ex.Message}");
+                return;
             }
         }
+
+        var changed = FieldsChanged(_original, _draft);
+        CopyFields(_draft, _original);
+        if (changed && !_isNew)
+            _original.DefinitionVersion++;
 
         DialogResult = true;
         Close();
