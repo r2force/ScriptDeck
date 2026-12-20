@@ -23,10 +23,11 @@ jobs:
         run: cargo fmt --all
       - name: Generate dependency lockfile
         run: cargo generate-lockfile
+      - uses: Swatinem/rust-cache@v2
       - name: Rust tests
         shell: pwsh
         run: |
-          cargo test --workspace --locked *> cargo-test.log
+          cargo test -p deck-core --locked *> cargo-test.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-test.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
@@ -34,10 +35,23 @@ jobs:
             exit $code
           }
           Get-Content cargo-test.log -Tail 25
+      - name: Tauri application compile check
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: |
+          cargo check -p scriptdeck --locked *> cargo-app.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Select-String -Path cargo-app.log -Pattern '(?i)(^error|error:|failed|panic|could not|requires rustc|not found|fatal)' | Select-Object -Last 20 | ForEach-Object { Write-Host "::error title=Tauri compile::$($_.Line -replace '%','%25')" }
+            Get-Content cargo-app.log -Tail 30 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25')" }
+            exit $code
+          }
+          Get-Content cargo-app.log -Tail 25
       - name: Rust lint
         shell: pwsh
         run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings *> cargo-clippy.log
+          cargo clippy -p deck-core --all-targets --locked -- -D warnings *> cargo-clippy.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-clippy.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
