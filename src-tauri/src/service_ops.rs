@@ -140,7 +140,6 @@ pub fn parse_sc_query(output: &ToolOutput) -> Result<ServiceState, String> {
                 continue;
             };
             let code = rest
-                .trim()
                 .split_whitespace()
                 .next()
                 .and_then(|token| token.parse::<u8>().ok())
@@ -369,13 +368,13 @@ pub fn install<T: Tool>(
 
     fs::create_dir_all(&layout.install_dir)
         .map_err(|e| format!("Не удалось подготовить каталог службы: {e}"))?;
-    if let Err(e) = fs::copy(source_exe, &layout.service_exe()) {
+    if let Err(e) = fs::copy(source_exe, layout.service_exe()) {
         let _ = remove_installed_files(layout);
         return Err(format!(
             "Не удалось установить исполняемый файл службы: {e}"
         ));
     }
-    if let Err(e) = fs::write(&layout.marker(), root.to_string_lossy().as_bytes()) {
+    if let Err(e) = fs::write(layout.marker(), root.to_string_lossy().as_bytes()) {
         let _ = remove_installed_files(layout);
         return Err(format!("Не удалось записать маркер каталога службы: {e}"));
     }
