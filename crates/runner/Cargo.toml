@@ -1,0 +1,16 @@
+[package]
+name = "deck-runner"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.80"
+license.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+deck-core = { path = "../deck-core" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[dev-dependencies]
+tempfile = "3"

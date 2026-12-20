@@ -27,7 +27,7 @@ jobs:
       - name: Rust tests
         shell: pwsh
         run: |
-          cargo test -p deck-core --locked *> cargo-test.log
+          cargo test -p deck-core -p deck-runner -p deck-scheduler --locked *> cargo-test.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-test.log -Tail 120 | ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r?\n','%0A')" }
@@ -90,7 +90,7 @@ jobs:
       - name: Rust lint
         shell: pwsh
         run: |
-          cargo clippy -p deck-core --all-targets --locked -- -D warnings *> cargo-clippy.log
+          cargo clippy -p deck-core -p deck-runner -p deck-scheduler --all-targets --locked -- -D warnings *> cargo-clippy.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $details = Get-Content cargo-clippy.log -Tail 80
