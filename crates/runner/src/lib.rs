@@ -203,7 +203,7 @@ fn run_windows(
             script_arg
         ),
         Shell::Cmd => format!(
-            "\"{}\" /d /s /c \"\\\"{}\\\"\"",
+            "\"{}\" /d /s /c \"\"{}\"\"",
             executable.display(),
             script_arg
         ),

@@ -119,3 +119,30 @@ fn descendant_holding_the_pipe_cannot_outlive_the_run() {
         "the job object must terminate descendants that outlive the parent"
     );
 }
+
+// cmd.exe receives the script path through a raw /c tail; verify the
+// quoting survives a portable root whose path contains spaces.
+#[test]
+fn cmd_shell_runs_from_a_path_with_spaces() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("app with space");
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let button = ScriptButton {
+        id: Uuid::new_v4(),
+        name: "Spaced cmd".into(),
+        icon: 0,
+        color: 0,
+        shell: Shell::Cmd,
+        command: "echo spaced-ok".into(),
+        working_dir: ".".into(),
+        timeout_seconds: 10,
+        confirm: false,
+        cron: None,
+        enabled: true,
+    };
+    let result = RunManager::default().run(&root, &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(result.stdout.contains("spaced-ok"), "stdout: {}", result.stdout);
+}
