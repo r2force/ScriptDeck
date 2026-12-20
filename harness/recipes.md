@@ -14,7 +14,7 @@ npm --prefix frontend run build
 
 ## R · Rust
 
-Подготовка lock один раз для R и W: проверить `git ls-files -- Cargo.lock`. Если отслеживаемый файл отсутствует на диске — остановиться, не перегенерировать его. Если в этой ревизии lock ещё не под контролем версий и его нет на диске, для локальной проверки повторить нынешний bootstrap CI: `cargo generate-lockfile`. Записать факт незакреплённого разрешения и `Get-FileHash Cargo.lock`. Не перетирать существующий lock. После принятия lock в Git генерация не нужна. Изменять lock только в согласованной задаче зависимостей.
+Подготовка lock один раз для R и W: проверить `git ls-files -- Cargo.lock` — файл отслеживается и лежит в Git (принят в `e0a0b81`). В CI нет шага генерации: все проверки идут с `--locked`. Локально при отсутствии файла на диске — восстановить из Git, не перегенерировать. Изменять lock только в согласованной задаче зависимостей.
 
 ```powershell
 cargo fmt --all -- --check
@@ -22,7 +22,17 @@ cargo test -p deck-core -p deck-runner -p deck-scheduler -p deck-history --locke
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-Если fmt уже красный на базе, отметить отдельно и выполнить независимые тесты; не переформатировать весь проект в функциональном PR. CI проверяет формат через `--check` и поднимает clippy по всему workspace c `-D warnings`; lock закоммичен, `cargo generate-lockfile` выполняется только когда файла нет. На других ОС не считать пропущенные cfg(windows) тесты выполненными.
+Если fmt уже красный на базе, отметить отдельно и выполнить независимые тесты; не переформатировать весь проект в функциональном PR.
+
+CI состоит из двух jobs: `format` (проверка rustfmt) и `checks` (тесты, сборка, smoke, clippy). `format` запускает `cargo fmt --all`, при расхождении отправляет патч аннотациями `FMTPATCH:i:total:<base64>` (лимит 10 аннотаций на шаг — чанки эмитятся в двух шагах) и падает в `Enforce formatting`. Клиентская вычитка патча:
+
+```bash
+# RUN — id прогона; job id берётся из actions/runs/<RUN>/jobs (имя "format")
+gh api repos/<owner>/<repo>/check-runs/<JOB_ID>/annotations?per_page=100
+# склеить чанки FMTPATCH по порядку, base64-decode → fmt.patch; git apply fmt.patch
+```
+
+`checks` поднимает clippy по всему workspace c `-D warnings` после frontend build и сохраняет `cargo test -p scriptdeck --lib --locked`. `check-runs/.../annotations` работает только с auth `gh`; `output.summary` шагов GitHub Actions через API не отдаётся — для данных использовать аннотации. На других ОС не считать пропущенные cfg(windows) тесты выполненными.
 
 ## W · Windows, Tauri и библиотека службы
 
