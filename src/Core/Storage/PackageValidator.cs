@@ -12,8 +12,6 @@ public static class PackageValidator
         .FirstOrDefault(a => a.Key == "ScriptDeckPublisherThumbprint")?.Value;
     public static int Verify(string root)
     {
-        if (!string.IsNullOrWhiteSpace(PublisherThumbprint))
-            VerifyPublisher(root, PublisherThumbprint);
         string[] required = ["Desktop/ScriptDeck.exe", "Admin/ScriptDeck.Admin.exe", "Service/ScriptDeck.Service.exe"];
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var relative in required)
@@ -40,6 +38,8 @@ public static class PackageValidator
         }
 
         Collect(root);
+        if (!string.IsNullOrWhiteSpace(PublisherThumbprint))
+            VerifyPublisher(root, PublisherThumbprint);
         var count = 0;
         foreach (var line in File.ReadLines(Path.Combine(root, "SHA256SUMS.txt")))
         {
@@ -74,8 +74,7 @@ public static class PackageValidator
             $catalog = Join-Path $env:SCRIPTDECK_PACKAGE_ROOT 'ScriptDeck.cat'
             $signature = Get-AuthenticodeSignature -LiteralPath $catalog
             if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $env:SCRIPTDECK_EXPECTED_SIGNER) { exit 1 }
-            $paths = Get-ChildItem -LiteralPath $env:SCRIPTDECK_PACKAGE_ROOT -Force | Where-Object Name -ne 'ScriptDeck.cat' | Select-Object -ExpandProperty FullName
-            if ((Test-FileCatalog -Path $paths -CatalogFilePath $catalog) -ne 'Valid') { exit 1 }
+            if ((Test-FileCatalog -Path $env:SCRIPTDECK_PACKAGE_ROOT -CatalogFilePath $catalog -FilesToSkip 'ScriptDeck.cat') -ne 'Valid') { exit 1 }
             exit 0
             """);
         psi.Environment["SCRIPTDECK_PACKAGE_ROOT"] = Path.GetFullPath(root);

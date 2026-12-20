@@ -25,8 +25,7 @@ try {
         if (!$certificate.HasPrivateKey) { throw 'The release signing certificate has no private key.' }
         $catalog = Join-Path (Split-Path $root) 'ScriptDeck.cat'
         if (Test-Path $catalog) { Remove-Item $catalog -Force }
-        $members = Get-ChildItem -LiteralPath $root -Force | Select-Object -ExpandProperty FullName
-        New-FileCatalog -Path $members -CatalogFilePath $catalog -CatalogVersion 2 | Out-Null
+        New-FileCatalog -Path $root -CatalogFilePath $catalog -CatalogVersion 2 | Out-Null
         $signature = Set-AuthenticodeSignature -LiteralPath $catalog -Certificate $certificate -HashAlgorithm SHA256
         if ($signature.Status -ne 'Valid') { throw "Catalog signature did not validate: $($signature.StatusMessage)" }
         Move-Item -LiteralPath $catalog -Destination $root
