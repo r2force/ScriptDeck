@@ -224,8 +224,11 @@ fn run_windows(
         }
         Shell::Cmd => {
             let mut c = Command::new(&executable);
-            c.args(["/d", "/s", "/c"])
-                .arg(format!("\"{script_arg}\""));
+            c.args(["/d", "/s"]);
+            // cmd.exe wants the script path wrapped in its own quote
+            // pair (""path""); standard argument quoting would escape
+            // the quotes to \" and cmd would fail to resolve the file.
+            c.raw_arg(format!("/c \"\"{script_arg}\"\""));
             c
         }
     };
