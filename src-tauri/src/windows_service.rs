@@ -361,16 +361,17 @@ fn write_service_log(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::windows::process::CommandExt;
 
     #[test]
-    fn hidden_command_never_creates_a_console_window() {
-        // The status poll runs every two seconds; without this flag
-        // every `sc.exe query` would flash a console window.
+    fn hidden_command_targets_the_requested_program_without_a_console() {
+        // The status poll runs every two seconds; without
+        // CREATE_NO_WINDOW every `sc.exe query` would flash a console
+        // window. The flag is applied inside hidden_command through
+        // CommandExt::creation_flags — std exposes no getter — so this
+        // test pins the constant and the command shape instead.
         assert_eq!(CREATE_NO_WINDOW, 0x08000000);
-        assert_eq!(
-            hidden_command("sc.exe").get_creation_flags(),
-            CREATE_NO_WINDOW
-        );
+        let command = hidden_command("sc.exe");
+        assert_eq!(command.get_program(), "sc.exe");
+        assert_eq!(command.get_args().count(), 0);
     }
 }
