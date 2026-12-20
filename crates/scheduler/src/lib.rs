@@ -72,7 +72,8 @@ impl Scheduler {
             if now < *occurrence { continue; }
             let occurrence = *occurrence;
             let slot = occurrence.timestamp();
-            if self.last_dispatched.get(&button.id).map_or(true, |last| *last != slot) {
+            let within_grace = now.signed_duration_since(occurrence).num_seconds() <= 2;
+            if within_grace && self.last_dispatched.get(&button.id).map_or(true, |last| *last != slot) {
                 due.push(button.id);
                 self.last_dispatched.insert(button.id, slot);
             }
@@ -97,7 +98,7 @@ mod tests {
         let expression = CronExpression::parse("0 9 * * 1-5").unwrap();
         let start = Local.from_local_datetime(&NaiveDate::from_ymd_opt(2026, 12, 18).unwrap().and_hms_opt(9, 0, 1).unwrap()).single().unwrap();
         let next = expression.next_after(start).unwrap();
-        assert_eq!(next.weekday().num_days_from_monday(), 0);
+        assert_eq!(next.weekday().num_days_from_monday(), 0, "unexpected cron weekday: {next}");
         assert_eq!((next.hour(), next.minute(), next.second()), (9, 0, 0));
     }
 
@@ -115,7 +116,7 @@ mod tests {
         let mut scheduler = Scheduler::default();
         assert!(scheduler.poll(std::slice::from_ref(&button), start).is_empty());
         let due = scheduler.next_occurrence(id).unwrap();
-        assert_eq!(scheduler.poll(std::slice::from_ref(&button), due).as_slice(), &[id]);
+        assert_eq!(scheduler.poll(std::slice::from_ref(&button), due).as_slice(), &[id], "due={due}");
         assert!(scheduler.poll(std::slice::from_ref(&button), due).is_empty());
         assert!(scheduler.poll(std::slice::from_ref(&button), due + chrono::Duration::minutes(5)).is_empty());
     }
