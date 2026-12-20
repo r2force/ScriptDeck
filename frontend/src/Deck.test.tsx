@@ -1,12 +1,62 @@
 // @vitest-environment jsdom
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import '@testing-library/jest-dom/vitest'
-import {cleanup,render,screen,waitFor} from '@testing-library/react'
+import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import {mergeByKey} from './ipc'
 
 const invokeMock=vi.fn()
 vi.mock('@tauri-apps/api/core',()=>({invoke:(...args:unknown[])=>invokeMock(...args)}))
 vi.mock('@tauri-apps/plugin-dialog',()=>({open:vi.fn()}))
+
+const deckFixture={
+  version:1,
+  columns:4,
+  rows:2,
+  buttonSize:100,
+  buttons:[{
+    id:'11111111-1111-1111-1111-111111111111',
+    name:'Бэкап',
+    icon:0,
+    color:0,
+    shell:'Powershell',
+    command:'Write-Output hi',
+    workingDir:'.',
+    timeoutSeconds:300,
+    confirm:false,
+    cron:null,
+    enabled:true,
+  }],
+}
+
+const summaryFixture={
+  runId:'22222222-2222-2222-2222-222222222222',
+  buttonId:'11111111-1111-1111-1111-111111111111',
+  buttonName:'Бэкап-журнал',
+  shell:'PowerShell',
+  source:'Вручную',
+  startedAt:'2026-05-17T21:24:00.000Z',
+  durationMs:1200,
+  exitCode:0,
+  cancelled:false,
+  timedOut:false,
+  error:null,
+}
+
+const runOutputFixture={
+  runId:'33333333-3333-3333-3333-333333333333',
+  buttonId:'11111111-1111-1111-1111-111111111111',
+  startedAt:'2026-05-17T21:24:00.000Z',
+  durationMs:2000,
+  exitCode:0,
+  cancelled:false,
+  timedOut:false,
+  stdout:'готово',
+  stderr:'',
+  executedCommand:'powershell -File x.ps1',
+  outputTruncated:false,
+  error:null,
+}
 
 async function mount(native=false){
   vi.resetModules()
@@ -55,5 +105,74 @@ describe('reported regressions',()=>{
     await mount(true)
     await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('service_status'))
     expect(screen.getByRole('heading',{name:'Панель скриптов'})).toBeInTheDocument()
+  })
+})
+
+describe('journal from the encrypted store',()=>{
+  it('renders rows from get_runs and expands the summary inline, not in a dialog',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_runs')return Promise.resolve([summaryFixture])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(screen.getByRole('button',{name:'Журнал'}))
+    expect(await screen.findByText('Бэкап-журнал')).toBeInTheDocument()
+    await userEvent.click(screen.getByText('Бэкап-журнал'))
+    expect(await screen.findByText(/без текста команд/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('mergeByKey never duplicates a run row across polls',()=>{
+    const prev=[{key:'a'},{key:'b'}]
+    const incoming=[{key:'a'},{key:'c'}]
+    expect(mergeByKey(prev,incoming).map(x=>x.key)).toEqual(['a','c','b'])
+    expect(mergeByKey(prev,incoming)).toHaveLength(3)
+  })
+})
+
+describe('run without modal windows',()=>{
+  it('shows a running run inline and never opens a dialog',async()=>{
+    let resolveRun:(value:unknown)=>void=()=>{}
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'running',installed:true,running:true})
+      if(cmd==='run_button')return new Promise(resolve=>{resolveRun=resolve})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    const padFace=(await screen.findByText('Бэкап')).closest('button')
+    expect(padFace).not.toBeNull()
+    await userEvent.click(padFace as HTMLElement)
+    expect(await screen.findAllByText('Выполняется…')).not.toHaveLength(0)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Демонстрация ·/)).not.toBeInTheDocument()
+    resolveRun(runOutputFixture)
+    expect(await screen.findByText(/STDOUT/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
+describe('debounced save',()=>{
+  it('coalesces rapid panel edits into a single put_deck call',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    // The first write follows the initial load.
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    invokeMock.mockClear()
+    await userEvent.click(screen.getByRole('button',{name:'Настроить'}))
+    const colsSelect=screen.getByLabelText('Столбцов')
+    fireEvent.change(colsSelect,{target:{value:'3'}})
+    fireEvent.change(colsSelect,{target:{value:'5'}})
+    await new Promise(resolve=>setTimeout(resolve,400))
+    const putCalls=invokeMock.mock.calls.filter(call=>call[0]==='put_deck')
+    expect(putCalls).toHaveLength(1)
   })
 })
