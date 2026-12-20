@@ -144,5 +144,9 @@ fn cmd_shell_runs_from_a_path_with_spaces() {
     };
     let result = RunManager::default().run(&root, &button).unwrap();
     assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
-    assert!(result.stdout.contains("spaced-ok"), "stdout: {}", result.stdout);
+    assert!(
+        result.stdout.contains("spaced-ok"),
+        "stdout: {}",
+        result.stdout
+    );
 }
