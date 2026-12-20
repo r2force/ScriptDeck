@@ -46,7 +46,8 @@ public sealed class ServiceStateStore : IDisposable
                 finished_utc TEXT,
                 duration_ms  INTEGER,
                 exit_code    INTEGER,
-                error        TEXT
+                error        TEXT,
+                publisher_sid TEXT
             );
             UPDATE runs SET error = status WHERE error IS NOT NULL AND error <> status;
             CREATE INDEX IF NOT EXISTS ix_runs_started ON runs(started_utc);
@@ -65,6 +66,12 @@ public sealed class ServiceStateStore : IDisposable
             );
             """;
         cmd.ExecuteNonQuery();
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'publisher_sid';";
+        if (Convert.ToInt32(cmd.ExecuteScalar()) == 0)
+        {
+            cmd.CommandText = "ALTER TABLE runs ADD COLUMN publisher_sid TEXT;";
+            cmd.ExecuteNonQuery();
+        }
     }
 
     /// <summary>Atomically reserves a run before it starts (plan §7). False = duplicate.</summary>
@@ -88,20 +95,21 @@ public sealed class ServiceStateStore : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    public long BeginRun(ScriptButton button, RunSource source)
+    public long BeginRun(ScriptButton button, RunSource source, string? publisherSid = null)
     {
         using var connection = Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
-            INSERT INTO runs (button_id, button_label, source, status, started_utc)
-            VALUES ($id, $label, $source, 'Running', $started)
+            INSERT INTO runs (button_id, button_label, source, status, started_utc, publisher_sid)
+            VALUES ($id, $label, $source, 'Running', $started, $publisher)
             RETURNING id;
             """;
         cmd.Parameters.AddWithValue("$id", button.Id.ToString());
         cmd.Parameters.AddWithValue("$label", button.Label);
         cmd.Parameters.AddWithValue("$source", source.ToString());
         cmd.Parameters.AddWithValue("$started", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$publisher", publisherSid ?? (object)DBNull.Value);
         var id = Convert.ToInt64(cmd.ExecuteScalar());
         if (source == RunSource.Cron)
         {
@@ -147,16 +155,17 @@ public sealed class ServiceStateStore : IDisposable
         return cmd.ExecuteNonQuery();
     }
 
-    public IReadOnlyList<RunRecord> GetRecent(int limit = 50)
+    public IReadOnlyList<RunRecord> GetRecent(int limit = 50, string? publisherSid = null)
     {
         using var connection = Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText =
             """
             SELECT id, button_id, button_label, source, status, started_utc, finished_utc, duration_ms, exit_code, error
-            FROM runs ORDER BY id DESC LIMIT $limit;
+            FROM runs WHERE ($publisher IS NULL OR publisher_sid = $publisher) ORDER BY id DESC LIMIT $limit;
             """;
         cmd.Parameters.AddWithValue("$limit", limit);
+        cmd.Parameters.AddWithValue("$publisher", publisherSid ?? (object)DBNull.Value);
         var list = new List<RunRecord>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())

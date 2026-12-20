@@ -139,7 +139,7 @@ public sealed class StatusPipeServer : IDisposable
         response.V = PipeProtocol.Version;
         if (string.Equals(request.Cmd, PipeProtocol.CmdHistory, StringComparison.Ordinal))
         {
-            response.Runs = ServiceHostAccess.StateStore?.GetRecent(Math.Clamp(request.Limit, 1, 500)).ToList();
+            response.Runs = ServiceHostAccess.StateStore?.GetRecent(Math.Clamp(request.Limit, 1, 500), clientSid).ToList();
         }
 
         await WriteAsync(pipe, response, ct);

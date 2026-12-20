@@ -1,3 +1,4 @@
+using ScriptDeck.Core.Publishing;
 using System.Threading.Channels;
 using ScriptDeck.Core;
 using ScriptDeck.Core.Ipc;
@@ -33,7 +34,7 @@ public sealed class SchedulerHost : IDisposable
     private Task[] _workers = Array.Empty<Task>();
     private DateTime? _lastTickUtc;
 
-    private sealed record WorkItem(ScriptButton Button, RunSource Source, string ReservationKey);
+    private sealed record WorkItem(ScriptButton Button, RunSource Source, string ReservationKey, string? PublisherSid);
 
     public void Start()
     {
@@ -193,7 +194,7 @@ public sealed class SchedulerHost : IDisposable
             return;
         }
 
-        if (!_channel.Writer.TryWrite(new WorkItem(button, source, key)))
+        if (!_channel.Writer.TryWrite(new WorkItem(button, source, key, PublisherInfo.Load()?.Sid)))
         {
             _state.MarkReservation(key, "queue-full");
             ServiceLogger.Error($"Очередь заполнена, запуск пропущен: {button.Label}");
@@ -230,14 +231,14 @@ public sealed class SchedulerHost : IDisposable
             return;
 
         var latest = _definitions.Load().Buttons.FirstOrDefault(b => b.Id == item.Button.Id);
-        if (latest is null || latest.DefinitionVersion != item.Button.DefinitionVersion ||
+        if (latest is null || item.PublisherSid != PublisherInfo.Load()?.Sid || latest.DefinitionVersion != item.Button.DefinitionVersion ||
             latest.Trigger != item.Button.Trigger || latest.Cron != item.Button.Cron || latest.Script != item.Button.Script)
         {
             _state.MarkReservation(item.ReservationKey, "superseded");
             ServiceLogger.Info($"Отменено устаревшее задание: {item.Button.Label}");
             return;
         }
-        var runId = _state.BeginRun(item.Button, item.Source);
+        var runId = _state.BeginRun(item.Button, item.Source, item.PublisherSid);
         ServiceLogger.Info($"Запуск: {item.Button.Label} ({item.Source})");
 
         try
