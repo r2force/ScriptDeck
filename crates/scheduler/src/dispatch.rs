@@ -221,7 +221,10 @@ mod tests {
         dispatcher.dispatch(&[active], |_, _| pending());
         dispatcher.stop();
         assert!(dispatcher.is_stopped());
-        assert!(dispatcher.cancel_requested(active), "active runs must be asked to cancel");
+        assert!(
+            dispatcher.cancel_requested(active),
+            "active runs must be asked to cancel"
+        );
         let report = dispatcher.dispatch(&[later], |_, _| pending());
         assert_eq!(report.stopped, vec![later]);
         assert_eq!(report.started, Vec::<Uuid>::new());
@@ -273,24 +276,19 @@ mod tests {
         let mut scheduler = Scheduler::default();
         let mut dispatcher = Dispatcher::new(4);
         let mut starts: Vec<(Uuid, u32, u32)> = Vec::new();
-        let record = |report: &DispatchReport, h: u32, m: u32, starts: &mut Vec<(Uuid, u32, u32)>| {
-            for id in &report.started {
-                starts.push((*id, h, m));
-            }
-        };
+        let record =
+            |report: &DispatchReport, h: u32, m: u32, starts: &mut Vec<(Uuid, u32, u32)>| {
+                for id in &report.started {
+                    starts.push((*id, h, m));
+                }
+            };
 
         // Seed the next occurrence without dispatching.
         assert!(scheduler.poll(&buttons, at(11, 59)).is_empty());
         // 12:00: both due; A stays active, B finishes immediately.
         let due = scheduler.poll(&buttons, at(12, 0));
         assert_eq!(due.len(), 2);
-        let report = dispatcher.dispatch(&due, |id, _| {
-            if id == a {
-                pending()
-            } else {
-                done()
-            }
-        });
+        let report = dispatcher.dispatch(&due, |id, _| if id == a { pending() } else { done() });
         record(&report, 12, 0, &mut starts);
         assert_eq!(report.started.len(), 2);
         // The same occurrence must not fire again.
@@ -298,13 +296,7 @@ mod tests {
         // 12:01: A is still busy, but B's new occurrence starts.
         let due = scheduler.poll(&buttons, at(12, 1));
         assert_eq!(due.len(), 2, "both occurrences must be due at 12:01");
-        let report = dispatcher.dispatch(&due, |id, _| {
-            if id == a {
-                pending()
-            } else {
-                done()
-            }
-        });
+        let report = dispatcher.dispatch(&due, |id, _| if id == a { pending() } else { done() });
         record(&report, 12, 1, &mut starts);
         assert_eq!(report.busy, vec![a], "A keeps its single active run");
         assert_eq!(report.started, vec![b], "B must not be lost while A runs");

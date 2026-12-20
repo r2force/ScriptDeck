@@ -13,9 +13,9 @@ use deck_core::{ScriptButton, Shell};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
 #[cfg(windows)]
 use std::io::Read;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -107,11 +107,19 @@ impl RunManager {
         let run_id = Uuid::new_v4();
         let cancel = Arc::new(AtomicBool::new(false));
         {
-            let mut active = self.active.lock().map_err(|e| RunError::Prepare(e.to_string()))?;
+            let mut active = self
+                .active
+                .lock()
+                .map_err(|e| RunError::Prepare(e.to_string()))?;
             if active.contains_key(&button.id) {
                 return Err(RunError::AlreadyRunning);
             }
-            active.insert(button.id, ActiveRun { cancel: cancel.clone() });
+            active.insert(
+                button.id,
+                ActiveRun {
+                    cancel: cancel.clone(),
+                },
+            );
         }
         let result = self.run_inner(root, button, cancel, run_id);
         if let Ok(mut active) = self.active.lock() {
@@ -162,6 +170,16 @@ fn run_windows(
     let script = root
         .join("tmp")
         .join(format!("scriptdeck-{run_id}-{}.{ext}", button.id));
+    // File operations keep the verbatim (\\?\) form that canonicalize
+    // returns, but cmd.exe cannot parse it in a command line, so the
+    // invocation and the recorded command use the plain path.
+    let script_arg = {
+        let shown = script.display().to_string();
+        shown
+            .strip_prefix(r"\\?\")
+            .map(str::to_owned)
+            .unwrap_or(shown)
+    };
     write_script(&script, button)?;
     let _script_guard = ScriptGuard(script.clone());
 
@@ -182,12 +200,12 @@ fn run_windows(
         Shell::Powershell => format!(
             "\"{}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
             executable.display(),
-            script.display()
+            script_arg
         ),
         Shell::Cmd => format!(
             "\"{}\" /d /s /c \"\\\"{}\\\"\"",
             executable.display(),
-            script.display()
+            script_arg
         ),
     };
     let mut command = match button.shell {
@@ -201,12 +219,13 @@ fn run_windows(
                 "Bypass",
                 "-File",
             ])
-            .arg(&script);
+            .arg(&script_arg);
             c
         }
         Shell::Cmd => {
             let mut c = Command::new(&executable);
-            c.args(["/d", "/s", "/c"]).arg(format!("\"{}\"", script.display()));
+            c.args(["/d", "/s", "/c"])
+                .arg(format!("\"{script_arg}\""));
             c
         }
     };
@@ -218,7 +237,9 @@ fn run_windows(
         .stderr(Stdio::piped());
     let started = chrono::Local::now();
     let clock = Instant::now();
-    let mut child = command.spawn().map_err(|e| RunError::Spawn(e.to_string()))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| RunError::Spawn(e.to_string()))?;
     let pid = child.id();
 
     // The job owns the tree: kill-on-close ends every descendant when
@@ -368,7 +389,9 @@ impl RunLock {
             .read(true)
             .write(true)
             .open(&path)
-            .map_err(|e| RunError::Prepare(format!("Не удалось открыть блокировку запуска: {e}")))?;
+            .map_err(|e| {
+                RunError::Prepare(format!("Не удалось открыть блокировку запуска: {e}"))
+            })?;
         match lock_exclusive(&file) {
             Ok(true) => Ok(RunLock { _file: file }),
             Ok(false) => Err(RunError::AlreadyRunning),

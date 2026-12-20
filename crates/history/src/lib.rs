@@ -171,8 +171,7 @@ impl HistoryStore {
                 HistoryError::Db(format!("Не удалось создать папку базы истории: {e}"))
             })?;
         }
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| HistoryError::Db(e.to_string()))?;
+        let conn = Connection::open(&self.db_path).map_err(|e| HistoryError::Db(e.to_string()))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; \
              PRAGMA busy_timeout=5000; \
@@ -234,9 +233,8 @@ fn cipher(key: &[u8; KEY_LEN]) -> Aes256Gcm {
 
 fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
     if path.exists() {
-        let bytes = std::fs::read(path).map_err(|e| {
-            HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}"))
-        })?;
+        let bytes = std::fs::read(path)
+            .map_err(|e| HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}")))?;
         if bytes.len() == KEY_LEN {
             let mut key = [0u8; KEY_LEN];
             key.copy_from_slice(&bytes);
@@ -250,9 +248,7 @@ fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
     rand::thread_rng().fill_bytes(&mut key);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
-            HistoryError::Key(format!(
-                "Не удалось создать папку ключа истории: {e}"
-            ))
+            HistoryError::Key(format!("Не удалось создать папку ключа истории: {e}"))
         })?;
     }
     match std::fs::OpenOptions::new()
@@ -261,9 +257,8 @@ fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
         .open(path)
     {
         Ok(mut file) => {
-            file.write_all(&key).map_err(|e| {
-                HistoryError::Key(format!("Не удалось записать ключ истории: {e}"))
-            })?;
+            file.write_all(&key)
+                .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ истории: {e}")))?;
             Ok(key)
         }
         // Another process created the key between our check and create:

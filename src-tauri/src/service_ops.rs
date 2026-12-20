@@ -165,10 +165,7 @@ fn first_line(text: &str) -> Option<String> {
 }
 
 pub fn query_state<T: Tool>(tool: &T) -> Result<ServiceState, String> {
-    let output = tool.run(
-        "sc.exe",
-        &["query".to_string(), SERVICE_NAME.to_string()],
-    )?;
+    let output = tool.run("sc.exe", &["query".to_string(), SERVICE_NAME.to_string()])?;
     parse_sc_query(&output)
 }
 
@@ -374,7 +371,9 @@ pub fn install<T: Tool>(
         .map_err(|e| format!("Не удалось подготовить каталог службы: {e}"))?;
     if let Err(e) = fs::copy(source_exe, &layout.service_exe()) {
         let _ = remove_installed_files(layout);
-        return Err(format!("Не удалось установить исполняемый файл службы: {e}"));
+        return Err(format!(
+            "Не удалось установить исполняемый файл службы: {e}"
+        ));
     }
     if let Err(e) = fs::write(&layout.marker(), root.to_string_lossy().as_bytes()) {
         let _ = remove_installed_files(layout);
@@ -413,7 +412,9 @@ pub fn install<T: Tool>(
         let _ = run_tool(tool, "sc.exe", &["delete", SERVICE_NAME]);
         let _ = revoke_service_acl(tool, &root);
         let _ = remove_installed_files(layout);
-        return Err(format!("Служба зарегистрирована, но не запустилась: {error}"));
+        return Err(format!(
+            "Служба зарегистрирована, но не запустилась: {error}"
+        ));
     }
     // A successful start request is not proof of Running: confirm the
     // final state within a bounded budget and roll back otherwise.
@@ -442,7 +443,12 @@ pub fn install<T: Tool>(
 /// Stops and removes the service, then cleans up ACLs and files.
 /// Query errors are never treated as "nothing to do", and cleanup
 /// failures are reported so a retry can finish the job.
-pub fn uninstall<T: Tool>(tool: &T, root: &Path, layout: &InstallLayout, waits: Waits) -> Result<(), String> {
+pub fn uninstall<T: Tool>(
+    tool: &T,
+    root: &Path,
+    layout: &InstallLayout,
+    waits: Waits,
+) -> Result<(), String> {
     let state = query_state(tool)?;
     let registered = read_marker(layout);
     // Revoke from the root the service was actually granted, which is
@@ -661,10 +667,17 @@ mod tests {
         let status = status_with(&tool);
         assert_eq!(status.state, "error");
         assert!(!status.installed, "a query failure must not read as absent");
-        assert!(status.message.as_deref().unwrap_or("").contains("ACCESS_DENIED"));
+        assert!(status
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("ACCESS_DENIED"));
 
         let err = install(&tool, &root, &source, &layout, fast_waits()).unwrap_err();
-        assert!(err.contains("ACCESS_DENIED") || err.contains("sc.exe"), "{err}");
+        assert!(
+            err.contains("ACCESS_DENIED") || err.contains("sc.exe"),
+            "{err}"
+        );
         assert!(
             !tool.calls().iter().any(|call| call.contains("create")),
             "no side effects when the state is unknown: {:?}",
@@ -697,7 +710,10 @@ mod tests {
         let err = install(&tool, dir.path(), &source, &layout, fast_waits()).unwrap_err();
         assert!(err.contains("не запустилась"), "{err}");
         let calls = tool.calls();
-        assert!(calls.iter().any(|call| call.contains("sc.exe create")), "{calls:?}");
+        assert!(
+            calls.iter().any(|call| call.contains("sc.exe create")),
+            "{calls:?}"
+        );
         assert!(
             calls.iter().any(|call| call.contains("sc.exe delete")),
             "rollback must unregister: {calls:?}"
@@ -823,8 +839,14 @@ mod tests {
         assert!(!layout.service_exe().exists());
         assert!(!layout.marker().exists());
         let calls = tool.calls();
-        assert!(calls.iter().any(|call| call.contains("sc.exe stop")), "{calls:?}");
-        assert!(calls.iter().any(|call| call.contains("sc.exe delete")), "{calls:?}");
+        assert!(
+            calls.iter().any(|call| call.contains("sc.exe stop")),
+            "{calls:?}"
+        );
+        assert!(
+            calls.iter().any(|call| call.contains("sc.exe delete")),
+            "{calls:?}"
+        );
     }
 
     #[test]

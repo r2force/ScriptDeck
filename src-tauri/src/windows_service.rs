@@ -73,7 +73,11 @@ pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
     let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
-    let op = if install { "--install-service" } else { "--uninstall-service" };
+    let op = if install {
+        "--install-service"
+    } else {
+        "--uninstall-service"
+    };
     let params = format!("{op} --root \"{}\"", root.display());
     let params_w: Vec<u16> = params.encode_utf16().chain(Some(0)).collect();
     let result = unsafe {
@@ -116,11 +120,7 @@ pub fn report_elevated_result(result: &Result<(), String>) {
             "Операция со службой завершена успешно".to_owned(),
             MB_ICONINFORMATION,
         ),
-        Err(error) => (
-            "ScriptDeck — ошибка службы",
-            error.clone(),
-            MB_ICONERROR,
-        ),
+        Err(error) => ("ScriptDeck — ошибка службы", error.clone(), MB_ICONERROR),
     };
     let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
@@ -159,17 +159,16 @@ fn service_entry() -> Result<(), String> {
         .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?;
     let stopping = Arc::new(AtomicBool::new(false));
     let stop_flag = stopping.clone();
-    let status_handle = service_control_handler::register(SERVICE_NAME, move |control| {
-        match control {
+    let status_handle =
+        service_control_handler::register(SERVICE_NAME, move |control| match control {
             ServiceControl::Stop | ServiceControl::Shutdown => {
                 stop_flag.store(true, Ordering::SeqCst);
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
             _ => ServiceControlHandlerResult::NotImplemented,
-        }
-    })
-    .map_err(|e| format!("Не удалось зарегистрировать обработчик SCM: {e}"))?;
+        })
+        .map_err(|e| format!("Не удалось зарегистрировать обработчик SCM: {e}"))?;
     status_handle
         .set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
@@ -225,8 +224,10 @@ fn service_entry() -> Result<(), String> {
                     let finished = Arc::new(AtomicBool::new(false));
                     let flag = finished.clone();
                     let handle = thread::spawn(move || {
-                        let Some(button) =
-                            deck.buttons.iter().find(|button| button.id == id && button.enabled)
+                        let Some(button) = deck
+                            .buttons
+                            .iter()
+                            .find(|button| button.id == id && button.enabled)
                         else {
                             flag.store(true, Ordering::SeqCst);
                             return;
@@ -236,7 +237,10 @@ fn service_entry() -> Result<(), String> {
                             Ok(result) => {
                                 write_service_log(&format!(
                                     "Run ended {}: code={:?}, timeout={}, cancelled={}",
-                                    button.name, result.exit_code, result.timed_out, result.cancelled
+                                    button.name,
+                                    result.exit_code,
+                                    result.timed_out,
+                                    result.cancelled
                                 ));
                                 if let Some(history) = &history {
                                     let summary = crate::run_summary(
@@ -341,7 +345,9 @@ fn write_service_log(message: &str) {
         .find(|pair| pair[0] == "--root")
         .map(|pair| PathBuf::from(&pair[1]));
     let Some(root) = root else { return };
-    let _guard = LOG_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = LOG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -362,6 +368,9 @@ mod tests {
         // The status poll runs every two seconds; without this flag
         // every `sc.exe query` would flash a console window.
         assert_eq!(CREATE_NO_WINDOW, 0x08000000);
-        assert_eq!(hidden_command("sc.exe").get_creation_flags(), CREATE_NO_WINDOW);
+        assert_eq!(
+            hidden_command("sc.exe").get_creation_flags(),
+            CREATE_NO_WINDOW
+        );
     }
 }

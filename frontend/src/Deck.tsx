@@ -265,9 +265,6 @@ export default function Deck() {
           setJournal(prev => mergeByKey(prev, rows.map(row => logFromSummary(row, itemsRef.current))))
         })
         .catch(() => { /* encrypted store unavailable: keep the last journal */ })
-      serviceStatus()
-        .then(status => { if (live) setService(status) })
-        .catch(() => { /* status is advisory only */ })
     }
     tick()
     const timer = window.setInterval(tick, 5000)

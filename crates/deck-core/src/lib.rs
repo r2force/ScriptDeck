@@ -155,13 +155,7 @@ impl PortablePaths {
             root,
         };
         for dir in [
-            &p.config,
-            &p.data,
-            &p.images,
-            &p.scripts,
-            &p.logs,
-            &p.temp,
-            &p.webview,
+            &p.config, &p.data, &p.images, &p.scripts, &p.logs, &p.temp, &p.webview,
         ] {
             fs::create_dir_all(dir)
                 .map_err(|e| format!("Не удаётся создать {}: {e}", dir.display()))?;
@@ -202,8 +196,12 @@ impl PortablePaths {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            let Ok(modified) = meta.modified() else { continue };
-            let Ok(age) = now.signed_duration_since(DateTime::<Utc>::from(modified)).to_std()
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let Ok(age) = now
+                .signed_duration_since(DateTime::<Utc>::from(modified))
+                .to_std()
             else {
                 continue;
             };
@@ -273,9 +271,7 @@ pub fn save_deck(path: &Path, deck: &Deck) -> Result<u64, String> {
         let current = read_valid(path);
         if let Some(current) = &current {
             if current.revision != deck.revision {
-                return Err(
-                    "Панель изменена в другом окне; обновите её перед сохранением".into(),
-                );
+                return Err("Панель изменена в другом окне; обновите её перед сохранением".into());
             }
         }
         let mut saved = deck.clone();
@@ -284,8 +280,7 @@ pub fn save_deck(path: &Path, deck: &Deck) -> Result<u64, String> {
         let parent = path
             .parent()
             .ok_or_else(|| "Путь к панели не может быть пустым".to_string())?;
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Не удалось создать папку панели: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку панели: {e}"))?;
         let tmp = path.with_extension("json.tmp");
         let backup = path.with_extension("json.bak");
         fs::write(&tmp, &bytes).map_err(|e| format!("Не удалось записать временный файл: {e}"))?;
@@ -501,7 +496,10 @@ mod tests {
         assert!(copies.is_empty());
         deck.revision = recovered.revision;
         deck.buttons = recovered.buttons;
-        assert!(save_deck(&path, &deck).is_ok(), "valid panel must save again");
+        assert!(
+            save_deck(&path, &deck).is_ok(),
+            "valid panel must save again"
+        );
     }
 
     #[test]
@@ -529,7 +527,10 @@ mod tests {
         let mut deck = valid_deck();
         deck.buttons[0].cron = Some("90 * * * *".into());
         let save_err = save_deck(&path, &deck).unwrap_err();
-        assert!(save_err.contains("Некорректное выражение cron"), "{save_err}");
+        assert!(
+            save_err.contains("Некорректное выражение cron"),
+            "{save_err}"
+        );
         assert!(save_err.contains("Тест"), "{save_err}");
         // The same validator rejects the file on read.
         fs::create_dir_all(dir.path()).unwrap();
