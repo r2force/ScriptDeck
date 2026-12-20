@@ -1,23 +1,16 @@
-# Migration observations and status
+# ScriptDeck · границы реализации
 
-## Status (2026-12-20)
+Срез `c9a7a35`. При новом HEAD сверять затронутые строки с исходниками. Это не live-статус CI. Не путать «есть код», «есть тест» и «принято на чистой Windows».
 
-- Current work is on `arena/42fa4554-scriptdeck`. Native Tauri UI loads/saves JSON deck data, runs manual PowerShell/cmd scripts on Windows, supports cancellation/timeouts and captures stdout/stderr. Cron execution exists only in the opt-in Windows service. JSON settings and in-memory UI history are not the planned durable SQLite history.
-- Runner now sets PowerShell `$ErrorActionPreference = 'Stop'` before executing the saved command so PowerShell non-terminating errors fail instead of appearing successful. Windows runtime behavior still requires native Windows execution tests.
-- README is now a user guide (Russian); examples were extracted to `frontend/src/button-examples.json`. New-button form styling explicitly exposes checkbox and dark input text.
-- Verified locally: `cd frontend && npm ci && npm test -- --run && npm run build` (5 frontend tests passed; TypeScript/Vite production build passed; npm audit reported zero vulnerabilities during npm ci).
-- Not verified locally: Rust tests, formatting, clippy, native Tauri build, Windows packaging or Windows runtime. `cargo` is unavailable in this environment. `npm test` before `npm ci` failed because dependencies were not installed; after `npm ci` it passed.
-- Manual run details now include the generated interpreter command and args, stdout/stderr, shell, launch source, exit code, timestamp, and duration in an in-memory event record. The main panel shows the latest run detail instead of the old latest-runs table; selecting a journal entry opens the same detail view. History remains in-memory only and service-scheduled runs are not yet fed into this UI journal.
-- Grid now has persisted column and row settings plus button-size scaling. Rows constrain the visible grid area; overflow is scrollable.
-- Cron editor has inline five-field guidance and an example. Schedule execution remains Windows-service-only.
-- Still incomplete: durable SQLite run history; output/complete run metadata in persistent history; reliable completed service-run display; WebView2 Fixed Runtime and portable ZIP; WebdriverIO/E2E; clean-VM tests; service lifecycle/security acceptance; and final release acceptance matrix.
+| Область | Реализовано | Не считать доказанным / проверить |
+|---|---|---|
+| Панель | `crates/deck-core/src/lib.rs`: JSON v1, UUID, валидация, `.bak`, замена файла; `main.rs`: IPC get/put | отсутствие записи при загрузке, конфликт писателей, повторное чтение повреждённого файла, единый cron validator |
+| UI | `frontend/src/Deck.tsx`: native IPC и browser demo; `Deck.test.tsx` использует jsdom и моки | demo save не проверяет native save; отказ сохранения и запуск предыдущей версии требуют регрессии; `App.tsx` содержит hash-маршрут Plan |
+| Запуск | `crates/runner`: PowerShell/cmd, ограничение вывода, timeout, отмена, taskkill; `active` локален процессу | дерево после выхода родителя, владение tmp между UI и службой, системная приёмка Job Object |
+| Cron | `crates/scheduler`: 5 полей, дни Unix 0/7, память occurrence, пропуск просроченных; `windows_service.rs`: единственный цикл исполнения | долгий run блокирует опрос; проверить STOP, DST, сон и конкуренцию. Без службы cron не исполняется |
+| Служба | отдельная установка/удаление через UAC, копия EXE в Program Files, зарегистрированный путь к данным, виртуальный пользователь | проверка константы CREATE_NO_WINDOW не проверяет SCM, запуск после перезагрузки, фактические права, rollback или переезд папки. Требуется S |
+| История | `AppState.runs` — до 500 ручных записей в памяти. У службы отдельный `log/service.log` | это не единый журнал SQLite; не обещать историю после перезапуска или полную видимость фоновых результатов |
+| Поставка | `PortablePaths` создаёт каталоги рядом с EXE. CI собирает EXE, запускает smoke, готовит staging с документами и хешами | папка `data/webview` не подтверждает фактический профиль. Fixed Runtime, автономный ZIP, WebdriverIO/E2E и чистая VM требуют P |
+| Инструменты | frontend lock в Git; workspace Cargo.lock генерируется в CI. Тесты службы вынесены в `scriptdeck --lib` | нет закреплённого Rust dependency graph в Git; CI применяет fmt и запускает Clippy только для трёх крейтов |
 
-## Portability and service boundary
-
-`PortablePaths` resolves beside the executable and fails when it cannot create/write app directories; do not add AppData/TEMP fallback. Normal launch remains standard-user. Installing the optional Windows service is a separate explicit system change requiring UAC. Moving the app folder after installation can break the service.
-
-## Verification rules
-
-- Do not infer product readiness from EXE compilation or process smoke tests.
-- Record Windows Actions status against exact commit SHA before reporting success.
-- Do not claim portable ZIP or WebView2 clean-machine acceptance until tested on Windows.
+Прочие цели плана: полноценный tray lifecycle, импорт/экспорт скриптов и изображений с явным подтверждением, итоговая матрица релизной приёмки. Не переносить демонстрационные функции из `plan/rust` как готовые механизмы выполнения.

@@ -1,30 +1,26 @@
-# Agent guide — ScriptDeck
+# ScriptDeck — правила работы агента
 
-ScriptDeck is a portable Windows x64 desktop app built with Rust, Tauri 2, React and TypeScript. Russian is the product language. The product specification is `plan/rust/public/ScriptDeck-plan.md`; UI reference assets and the demonstrative React mock are under `plan/rust/`. The mock is not production IPC or execution code.
+Windows x64, Rust workspace, Tauri 2, React/TypeScript. Язык продукта — русский. До изменений прочитай `harness/README.md`, затем относящиеся к задаче разделы `harness/observations.md`, `harness/recipes.md` и `plan/rust/public/ScriptDeck-plan.md`. План — целевые требования, не отчёт о выполнении. `plan/rust/` — референс, не производственная реализация. Не удаляй его.
 
-## Current layout
+## Границы
 
-- `crates/deck-core`: serializable domain types, validation, portable paths, JSON persistence.
-- `src-tauri`: Tauri application and narrow IPC commands.
-- `frontend`: React/Vite interface.
-- `harness/`: durable implementation notes, known gaps and test recipes.
-- `plan/rust/`: roadmap, reference UI and source design; do not delete these.
+- `crates/deck-core` — схема, проверка, PortablePaths, JSON. Не тянуть Tauri в модель. Сохранять совместимость данных, не путать версию схемы с ревизией записи.
+- `crates/runner` — процессы, отмена, лимиты, очистка. Скрипты не изолированы. Ручной запуск — от пользователя, фоновый — от виртуальной учётной записи службы. Разные процессы не разделяют Mutex.
+- `crates/scheduler` — расчёт времени и occurrence. Только Windows-служба исполняет cron. UI показывает расписание и статус, не дублирует диспетчеризацию.
+- `src-tauri/src/main.rs` — композиция приложения и узкие IPC; `src-tauri/src/windows_service.rs` — адаптер Windows и цикл службы. Не переносить бизнес-правила в команды или JSX.
+- `frontend` — интерфейс, типизированные границы IPC. Демо в браузере не доказывает работу native. Не запускать неподтверждённый черновик. Запуск по ID сохранённой кнопки, не по исходнику из WebView. Проверять данные в Rust независимо от формы.
 
-## Commands
+## Инварианты изменений
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cd frontend && npm ci && npm run build && npm test
-```
+1. Обычный запуск без UAC и регистрации службы. Корень portable-данных от `current_exe()`, не cwd. Не подменять недоступный корень AppData/TEMP. Исключение — явно установленный через UAC бинарник службы в Program Files; служба читает зарегистрированный корень данных, не папку своей копии EXE.
+2. Служба опциональна, `NT SERVICE\ScriptDeck`. Не менять системные настройки, службу и разрешения на рабочей машине. Приёмка — только на разрешённой изолированной VM. Не выполнять пользовательские или непроверенные импортированные скрипты; использовать контролируемые тестовые данные.
+3. Не писать stdout/stderr и текст команд в постоянную историю, отчёты и CI. Не коммитить локальные данные, секреты, runtime, сборки. Поставка только по явному списку. Не менять схему без теста старых данных и плана восстановления.
+4. Не объявлять целевое требование уже выполненным. Если план и запрос расходятся по данным, правам или режиму запуска, обозначить решение владельцу до изменения контракта.
 
-Windows packaging and WebView2 acceptance must be run on Windows. A successful Vite build is not evidence of a working native app. Keep secrets, user scripts, local data, runtime downloads, and release artifacts out of Git. Package only an explicitly reviewed allowlist. Do not represent the UI mock as secure script isolation: child scripts run with the current user's rights.
+## Цикл задачи
 
-## Safety and portable data
+Проверить `git status --short --branch` и `git rev-parse HEAD`. Не переключать ветки и не перетирать чужие изменения. Назвать контракт и воспроизведение → добавить регрессионный тест → минимальная правка → проверки по `harness/recipes.md` → просмотр diff. Не смешивать массовое форматирование и изменение поведения. Не коммитить, не публиковать, не сливать без запроса.
 
-All app-managed files must stay below the folder containing `ScriptDeck.exe`; derive paths from `current_exe()`, never cwd. Fail clearly if the folder cannot be written; never silently fall back to AppData or TEMP. Never execute unreviewed imported scripts automatically. IPC must accept a saved button ID for execution, not arbitrary source supplied by the WebView. Keep command output out of persistent history. Validate paths, bounds, schema versions and cron before persistence or execution.
+Служба/cron/SCM: `.agents/skills/scriptdeck-service-check/SKILL.md`. Поставка/WebView2: `.agents/skills/scriptdeck-portable-check/SKILL.md`. Если агент не поддерживает skills, прочитать соответствующий файл вручную.
 
-## Workflow
-
-Work on the active Arena branch. Record discovered build issues, deviations from the plan, and verified commands in `harness/`. Verify with Rust, frontend and Windows checks separately, and state unavailable checks explicitly. Never claim the portable ZIP or WebView2 has passed until an unpacked artifact has been exercised on a clean Windows VM.
+В отчёте: что изменилось, SHA базы и наличие локального diff, команды/среда/результаты, не выполненные проверки и риск. При изменении архитектуры или команд синхронизировать harness в том же PR. Не переносить в него текущую ветку, номера очереди или промежуточные результаты CI.

@@ -1,10 +1,23 @@
-# ScriptDeck harness
+# ScriptDeck · карта проверок
 
-Permanent memory for agents working on the Rust migration. Read this file and `observations.md` before changing architecture.
+Правила — [AGENTS](../AGENTS.md). Цель — [план](../plan/rust/public/ScriptDeck-plan.md). Текущее состояние — [observations](observations.md). Запуск — [recipes](recipes.md). Фактически автоматизированные шаги — [workflow](../.github/workflows/ci.yml). При расхождении не выбирать удобный вариант: отметить разницу и обновить связанные инструкции вместе с изменением.
 
-- `observations.md`: status, known gaps, and verified observations.
-- `recipes.md`: build, test, and packaging recipes.
-- Product requirements: `plan/rust/public/ScriptDeck-plan.md`.
-- Visual reference/mock: `plan/rust/` (demo-only; do not treat mock behavior as implementation).
+| Изменение | Минимальное доказательство для PR |
+|---|---|
+| Только документация | проверить пути, команды по манифестам и workflow, diff |
+| React | F, тест нужного режима; для IPC также W и согласованность DTO в обе стороны |
+| Формат панели / пути | R, старый JSON, ошибочный ввод, резервирование, восстановление; W для Windows-поведения |
+| Процессы | R на Windows, тайм-аут, отмена, потомки, вывод, очистка и повтор |
+| Расписание | R с заданным временем: правка cron, повторы, пропуски, DST; для диспетчеризации также S |
+| Служба / жизненный цикл | R + W + S, включая неисправность и откат |
+| Поставка / WebView2 | F + R + W + P; S отдельно, если затронута служба |
 
-Keep notes factual. Mark a check as passed only with the command/environment and result. Rust and Windows integration require a suitable toolchain/Windows runner; frontend-only checks do not validate native IPC or execution.
+F/R/W описаны в recipes. S и P — процедуры в `.agents/skills`. Для сквозного изменения объединить строки. Матрица не отменяет CI. Нельзя подменять native-тесты браузером, ручную приёмку — smoke, тест дистрибутива — тестом dev-сервера.
+
+## Доказательства и решения
+
+Для каждого применимого шага в PR: `SHA + diff | ОС и версии | команда/сценарий | ожидалось | получено | PASS/FAIL/BLOCKED | ссылка на evidence`. Для артефакта также SHA256. При BLOCKED указать причину и способ завершения. Не заявлять успешную приёмку при BLOCKED. Проверять итоговый conclusion CI именно для проверяемой ревизии. Успех старого SHA не переносится автоматически.
+
+До слияния изменения службы требовать успешный Windows CI и относящиеся к изменению сценарии S. До публикации требовать проверку финального ZIP по P и полную приёмку включённых функций. Это политика для ревьюера, не утверждение о настройках branch protection.
+
+В observations хранить только устойчивые факты, ограничения и решения с указанием места проверки. История запусков живёт в PR/Actions. Удалять закрытый пробел вместе с добавлением проверяемого доказательства в PR.
