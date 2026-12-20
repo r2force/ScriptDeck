@@ -25,12 +25,13 @@ jobs:
         if: hashFiles('Cargo.lock') == ''
         run: cargo generate-lockfile
       - name: Publish lockfile for bootstrap
-        if: hashFiles('Cargo.lock') == ''
         shell: pwsh
         run: |
           # One-shot bootstrap aid: artifact downloads are not reachable
-          # from every environment, so the generated lock travels back
-          # through check annotations until it is committed.
+          # from every environment, so a generated-but-untracked lock
+          # travels back through check annotations until it is committed.
+          git ls-files --error-unmatch Cargo.lock *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host 'Cargo.lock is tracked; nothing to publish.'; exit 0 }
           $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('Cargo.lock'))
           $chunk = 60000
           $total = [Math]::Ceiling($b64.Length / $chunk)
@@ -42,16 +43,21 @@ jobs:
       - name: Format Rust sources
         shell: pwsh
         run: |
-          cargo fmt --all -- --check *> cargo-fmt.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $diff = Get-Content cargo-fmt.log
-            $message = ($diff -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            Write-Host "::error title=Rust format differences::$message"
-            Get-Content cargo-fmt.log -Tail 60 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            exit $code
+          cargo fmt --all
+          git diff -- '*.rs' --output=fmt.patch
+          if ((Get-Item fmt.patch).Length -gt 0) {
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
+            $chunk = 60000
+            $total = [Math]::Ceiling($b64.Length / $chunk)
+            for ($i = 0; $i -lt $total; $i++) {
+              $start = $i * $chunk
+              $len = [Math]::Min($chunk, $b64.Length - $start)
+              Write-Host "::notice title=fmt patch chunk $($i + 1)/$total::FMTPATCH:$($i + 1):$total:$($b64.Substring($start, $len))"
+            }
+            Write-Host "::error title=Rust sources are not rustfmt-clean::the exact rustfmt patch is published as FMTPATCH annotations; apply it locally and push"
+            exit 1
           }
+          Write-Host 'Rust sources are rustfmt-clean.'
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests
         shell: pwsh
