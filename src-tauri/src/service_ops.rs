@@ -641,7 +641,8 @@ mod tests {
             if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
                 return Ok(sc_query_output(&get("query")));
             }
-            if program == "sc.exe" && args.first().map(String::as_str) == Some("delete")
+            if program == "sc.exe"
+                && args.first().map(String::as_str) == Some("delete")
                 && get("delete") == "fail"
             {
                 return Ok(ToolOutput {
