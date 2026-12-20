@@ -57,7 +57,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           cargo fmt --all *> fmt-run.log
           $fmtExit = $LASTEXITCODE
-          git diff -- '*.rs' --output=fmt.patch
+          git diff --output=fmt.patch -- '*.rs'
           $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
           if ($patch -and $patch.Length -gt 0) {
             $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
