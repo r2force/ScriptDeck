@@ -22,14 +22,15 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Format Rust sources
-        run: cargo fmt --all
+        run: cargo fmt --all -- --check
       - name: Generate dependency lockfile
+        if: hashFiles('Cargo.lock') == ''
         run: cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests
         shell: pwsh
         run: |
-          cargo test -p deck-core -p deck-runner -p deck-scheduler --locked *> cargo-test.log
+          cargo test -p deck-core -p deck-runner -p deck-scheduler -p deck-history --locked *> cargo-test.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-test.log -Tail 120 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -111,7 +112,7 @@ jobs:
       - name: Rust lint
         shell: pwsh
         run: |
-          cargo clippy -p deck-core -p deck-runner -p deck-scheduler --all-targets --locked -- -D warnings *> cargo-clippy.log
+          cargo clippy --workspace --all-targets --locked -- -D warnings *> cargo-clippy.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $details = Get-Content cargo-clippy.log -Tail 80

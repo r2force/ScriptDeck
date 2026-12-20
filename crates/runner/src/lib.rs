@@ -75,6 +75,7 @@ pub struct RunOutput {
     pub error: Option<String>,
 }
 
+#[derive(Clone)]
 struct ActiveRun {
     cancel: Arc<AtomicBool>,
 }
@@ -419,12 +420,12 @@ impl JobObject {
     fn assign(pid: u32) -> Option<JobObject> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::JobObjects::{
-            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
         use windows_sys::Win32::System::Threading::{
-            AssignProcessToJobObject, CreateJobObjectW, OpenProcess, SetInformationJobObject,
-            PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
         };
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -432,7 +433,7 @@ impl JobObject {
                 return None;
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             let ok = SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
@@ -459,7 +460,7 @@ impl JobObject {
     }
 
     fn terminate(&self) {
-        use windows_sys::Win32::System::Threading::TerminateJobObject;
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
         unsafe {
             TerminateJobObject(self.0, 1);
         }

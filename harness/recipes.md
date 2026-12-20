@@ -18,11 +18,11 @@ npm --prefix frontend run build
 
 ```powershell
 cargo fmt --all -- --check
-cargo test -p deck-core -p deck-runner -p deck-scheduler --locked
-cargo clippy -p deck-core -p deck-runner -p deck-scheduler --all-targets --locked -- -D warnings
+cargo test -p deck-core -p deck-runner -p deck-scheduler -p deck-history --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-Если fmt уже красный на базе, отметить отдельно и выполнить независимые тесты; не переформатировать весь проект в функциональном PR. На текущем срезе CI вместо проверки форматирует рабочую копию. На других ОС не считать пропущенные cfg(windows) тесты выполненными.
+Если fmt уже красный на базе, отметить отдельно и выполнить независимые тесты; не переформатировать весь проект в функциональном PR. CI проверяет формат через `--check` и поднимает clippy по всему workspace c `-D warnings`; lock закоммичен, `cargo generate-lockfile` выполняется только когда файла нет. На других ОС не считать пропущенные cfg(windows) тесты выполненными.
 
 ## W · Windows, Tauri и библиотека службы
 
@@ -34,7 +34,7 @@ cargo check -p scriptdeck --locked
 npm run tauri:build
 ```
 
-Не запускать Tauri CLI из `frontend`: корневой npm script находит `src-tauri/tauri.conf.json`. Дополнительная проверка сверх текущего CI: `cargo clippy --workspace --all-targets --locked -- -D warnings`. Проверить `git diff --check` и `git status --short`, в том числе lock. При изменениях Tauri сверить имена команд и сериализацию, проверить успешный и ошибочный путь в native-режиме.
+Не запускать Tauri CLI из `frontend`: корневой npm script находит `src-tauri/tauri.conf.json`. Clippy по workspace (`cargo clippy --workspace --all-targets --locked -- -D warnings`) входит в CI. Проверить `git diff --check` и `git status --short`, в том числе lock. При изменениях Tauri сверить имена команд и сериализацию, проверить успешный и ошибочный путь в native-режиме.
 
 Smoke в отдельной чистой папке: скопировать только собранный `target/release/ScriptDeck.exe`, запустить обычным пользователем на Windows с WebView2. Проверить через 8 секунд процесс и `config,data,images,scripts,log,tmp`, закрыть тестовую копию. Не использовать каталог с реальными данными. Это не доказательство работоспособности окна или ZIP.
 
