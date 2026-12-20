@@ -68,12 +68,13 @@ public sealed class MainViewModel : ObservableObject
         Settings = new SettingsViewModel(Deck, dialogs, ShowToast);
         Plan = new PlanViewModel();
 
+        ServiceNavItem = new("Служба", LucideIcon.Server, AppPage.Service);
         NavItems = new List<NavItemViewModel>
         {
             new("Панель управления", LucideIcon.LayoutGrid, AppPage.Dashboard),
             new("Расписание", LucideIcon.Clock3, AppPage.Schedule),
             new("Журнал запусков", LucideIcon.ScrollText, AppPage.Journal),
-            new("Служба", LucideIcon.Server, AppPage.Service),
+            ServiceNavItem,
             new("План разработки", LucideIcon.BookOpen, AppPage.Plan),
             new("Настройки", LucideIcon.Settings, AppPage.Settings),
         };
@@ -109,9 +110,11 @@ public sealed class MainViewModel : ObservableObject
 
     public IReadOnlyList<NavItemViewModel> NavItems { get; }
 
+    public NavItemViewModel ServiceNavItem { get; }
+
     public IRelayCommand<NavItemViewModel> NavigateCommand { get; }
 
-    public string VersionText => "ScriptDeck v1.0.0";
+    public string VersionText => $"ScriptDeck v{typeof(MainViewModel).Assembly.GetName().Version?.ToString(3)}";
 
     public AppPage CurrentPage
     {

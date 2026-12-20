@@ -41,6 +41,7 @@
                             <Button Style="{StaticResource NavButton}"
                                     Command="{Binding DataContext.NavigateCommand,
                                               RelativeSource={RelativeSource AncestorType=Window}}"
+                                    AutomationProperties.AutomationId="{Binding Page, StringFormat='Nav{0}'}"
                                     CommandParameter="{Binding}">
                                 <StackPanel Orientation="Horizontal">
                                     <controls:Icon Kind="{Binding Icon}" Width="20" Height="20"
@@ -63,7 +64,7 @@
                 <Button DockPanel.Dock="Bottom" Style="{StaticResource NavButton}" Height="51"
                         Margin="2,0,2,0" Padding="12,0"
                         Command="{Binding NavigateCommand}"
-                        CommandParameter="{Binding NavItems[3]}">
+                        CommandParameter="{Binding ServiceNavItem}">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
