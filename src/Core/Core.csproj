@@ -9,6 +9,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(ScriptDeckPublisherThumbprint)' != ''">
+    <AssemblyMetadata Include="ScriptDeckPublisherThumbprint" Value="$(ScriptDeckPublisherThumbprint)" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Cronos" />
     <PackageReference Include="Microsoft.Data.Sqlite" />

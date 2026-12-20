@@ -38,7 +38,9 @@ jobs:
 
       - name: Package and smoke from ZIP
         shell: pwsh
-        run: ./build/Pack.ps1 -Smoke
+        env:
+          ScriptDeckPublisherThumbprint: ${{ vars.SCRIPTDECK_PUBLISHER_THUMBPRINT }}
+        run: ./build/Pack.ps1 -Smoke -RequireSignature
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0

@@ -1,7 +1,10 @@
-param([switch]$Smoke)
+param([switch]$Smoke, [switch]$RequireSignature)
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    $thumbprint = $env:ScriptDeckPublisherThumbprint
+    if ($RequireSignature -and !$thumbprint) { throw 'Release requires ScriptDeckPublisherThumbprint and its trusted signing certificate.' }
+    if ($thumbprint -and $thumbprint -notmatch '^[0-9A-Fa-f]{40}$') { throw 'Invalid signing certificate thumbprint.' }
     $root = Join-Path (Get-Location).Path 'staging/ScriptDeck'
     if (Test-Path $root) { Remove-Item $root -Recurse -Force }
     foreach ($name in 'Desktop', 'Admin', 'Service') {
@@ -17,6 +20,17 @@ try {
         $hash = (Get-FileHash -LiteralPath (Join-Path $root $_) -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $_"
     } | Set-Content -LiteralPath (Join-Path $root 'SHA256SUMS.txt') -Encoding utf8NoBOM
+    if ($thumbprint) {
+        $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint"
+        if (!$certificate.HasPrivateKey) { throw 'The release signing certificate has no private key.' }
+        $catalog = Join-Path (Split-Path $root) 'ScriptDeck.cat'
+        if (Test-Path $catalog) { Remove-Item $catalog -Force }
+        $members = Get-ChildItem -LiteralPath $root -Force | Select-Object -ExpandProperty FullName
+        New-FileCatalog -Path $members -CatalogFilePath $catalog -CatalogVersion 2 | Out-Null
+        $signature = Set-AuthenticodeSignature -LiteralPath $catalog -Certificate $certificate -HashAlgorithm SHA256
+        if ($signature.Status -ne 'Valid') { throw "Catalog signature did not validate: $($signature.StatusMessage)" }
+        Move-Item -LiteralPath $catalog -Destination $root
+    }
     $zip = Join-Path (Get-Location).Path 'ScriptDeck-win-x64.zip'
     if (Test-Path $zip) { Remove-Item $zip -Force }
     [IO.Compression.ZipFile]::CreateFromDirectory($root, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
