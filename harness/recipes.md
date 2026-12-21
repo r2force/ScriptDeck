@@ -24,15 +24,17 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 Если fmt уже красный на базе, отметить отдельно и выполнить независимые тесты; не переформатировать весь проект в функциональном PR.
 
-CI состоит из двух jobs: `format` (проверка rustfmt) и `checks` (тесты, сборка, smoke, clippy). `format` запускает `cargo fmt --all`, при расхождении отправляет патч аннотациями `FMTPATCH:i:total:<base64>` (лимит 10 аннотаций на шаг — чанки эмитятся в двух шагах) и падает в `Enforce formatting`. Клиентская вычитка патча:
-
-```bash
-# RUN — id прогона; job id берётся из actions/runs/<RUN>/jobs (имя "format")
-gh api repos/<owner>/<repo>/check-runs/<JOB_ID>/annotations?per_page=100
-# склеить чанки FMTPATCH по порядку, base64-decode → fmt.patch; git apply fmt.patch
-```
-
-`checks` поднимает clippy по всему workspace c `-D warnings` после frontend build и сохраняет `cargo test -p scriptdeck --lib --locked`. `check-runs/.../annotations` работает только с auth `gh`; `output.summary` шагов GitHub Actions через API не отдаётся — для данных использовать аннотации. На других ОС не считать пропущенные cfg(windows) тесты выполненными.
+CI состоит из jobs `format`, `audit` и `checks`. `format` работает на
+ubuntu-latest: `rustup show` (версию берёт из `rust-toolchain.toml`) и затем
+`cargo fmt --all -- --check`. При расхождении это обычный красный чек с логом
+rustfmt, патч аннотациями больше не отправляется: расхождение разбирается
+локально теми же двумя командами и `git diff`. `audit` прогоняет `npm audit
+--audit-level=high`. `checks` (windows-2025) поднимает clippy по всему
+workspace c `-D warnings` после frontend build и сохраняет
+`cargo test -p scriptdeck --lib --locked`. Все actions закреплены полными SHA;
+версия Node задаётся в `frontend/package.json` (`engines`) и `.nvmrc`, версия
+Rust — в `rust-toolchain.toml` и `[workspace.package] rust-version`. На других
+ОС не считать пропущенные cfg(windows) тесты выполненными.
 
 ## W · Windows, Tauri и библиотека службы
 
