@@ -330,6 +330,9 @@ fn run_windows(
     })
 }
 
+// Used by the Windows-only process code below; other platforms still have to
+// pass `cargo clippy --all-targets -D warnings` (F-17).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn resolve_workdir(root: &Path, configured: &str) -> Result<PathBuf, RunError> {
     let configured = if configured.trim().is_empty() {
         "."
@@ -363,6 +366,7 @@ fn resolve_workdir(root: &Path, configured: &str) -> Result<PathBuf, RunError> {
 /// collisions impossible, and create_new turns any unexpected leftover
 /// into a clean preparation error instead of silently overwriting a
 /// file another run may still be reading.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
     if !path.parent().is_some_and(Path::exists) {
         return Err(RunError::Prepare("Каталог tmp приложения не создан".into()));

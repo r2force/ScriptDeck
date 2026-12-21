@@ -18,6 +18,19 @@ jobs:
           rustup component add rustfmt --toolchain "$(rustup show active-toolchain | cut -d' ' -f1)"
           cargo fmt --all -- --check
 
+  # Cheap dependency check: allowed to fail without blocking the build, but a
+  # known vulnerable package shows up as a red check (F-17).
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.2
+      - name: npm audit
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
   checks:
     runs-on: windows-2025
     env:

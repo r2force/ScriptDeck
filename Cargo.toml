@@ -12,6 +12,9 @@ members = [
 version = "1.0.0"
 edition = "2021"
 license = "MIT"
+# The single source of the minimum supported version: rust-toolchain.toml
+# pins the version CI actually builds with.
+rust-version = "1.89"
 
 [profile.release]
 lto = "fat"
