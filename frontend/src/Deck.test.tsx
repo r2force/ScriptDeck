@@ -113,7 +113,7 @@ describe('journal from the encrypted store',()=>{
   it('renders rows from get_runs and expands the summary inline, not in a dialog',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve(deckFixture)
-      if(cmd==='get_runs')return Promise.resolve([summaryFixture])
+      if(cmd==='get_runs')return Promise.resolve({rows:[summaryFixture],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       return Promise.resolve(1)
     })
@@ -123,6 +123,18 @@ describe('journal from the encrypted store',()=>{
     await userEvent.click(screen.getByText('Бэкап-журнал'))
     expect(await screen.findByText(/без текста команд/)).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('reports unreadable journal rows instead of an empty journal',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:3})
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(screen.getByRole('button',{name:'Журнал'}))
+    expect(await screen.findByText(/3 записей не удалось прочитать/)).toBeInTheDocument()
   })
 
   it('mergeByKey never duplicates a run row across polls',()=>{
@@ -138,7 +150,7 @@ describe('run without modal windows',()=>{
     let resolveRun:(value:unknown)=>void=()=>{}
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve(deckFixture)
-      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'running',installed:true,running:true})
       if(cmd==='run_button')return new Promise(resolve=>{resolveRun=resolve})
       return Promise.resolve(1)
@@ -176,7 +188,7 @@ describe('debounced save',()=>{
   it('coalesces rapid panel edits into a single put_deck call',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve(deckFixture)
-      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       return Promise.resolve(1)
     })
@@ -225,7 +237,7 @@ describe('cron field',()=>{
   it('highlights what the backend rejects and blocks saving',async()=>{
     invokeMock.mockImplementation((cmd:string,args?:{expression?:string})=>{
       if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
-      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       if(cmd==='preview_cron')return args?.expression?.includes('99')
         ? Promise.reject('поле «час»: значение 99 вне диапазона 0–23')
@@ -248,7 +260,7 @@ describe('cron field',()=>{
   it('stores the template cron with enabled=true after the schedule box is checked',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
-      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       if(cmd==='preview_cron')return Promise.resolve(['2026-05-18T20:00:00+03:00'])
       return Promise.resolve(1)
@@ -278,7 +290,7 @@ describe('cron field',()=>{
   it('keeps the schedule stored but disabled when the box is left unchecked',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
-      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       if(cmd==='preview_cron')return Promise.resolve(['2026-05-18T20:00:00+03:00'])
       return Promise.resolve(1)
@@ -303,7 +315,7 @@ describe('cron field',()=>{
   it('does not add a schedule to an existing button that has none',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve(deckFixture)
-      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       return Promise.resolve(1)
     })

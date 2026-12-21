@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use chrono::Local;
 use deck_core::{load_deck, save_deck, Deck, PortablePaths};
-use deck_history::{HistoryStore, RunSummary};
+use deck_history::HistoryStore;
 use deck_runner::{RunManager, RunOutput};
 use deck_scheduler::CronExpression;
 use scriptdeck::{run_summary, windows_service};
@@ -43,7 +43,7 @@ fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<u64, String
 }
 
 #[tauri::command(async)]
-fn get_runs(state: tauri::State<'_, AppState>) -> Result<Vec<RunSummary>, String> {
+fn get_runs(state: tauri::State<'_, AppState>) -> Result<deck_history::HistoryPage, String> {
     state
         .history
         .as_ref()

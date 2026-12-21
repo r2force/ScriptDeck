@@ -82,9 +82,17 @@ export const getDeck = () => invoke<Deck>('get_deck')
 
 export const putDeck = (deck: Deck) => invoke<number>('put_deck', { deck })
 
+// One page of the journal plus rows the store could not decode (a lost
+// key, a damaged payload): the UI reports the count instead of showing an
+// unexplained empty journal.
+export type JournalPage = {
+  rows: RunSummary[]
+  skipped: number
+}
+
 // May reject when the encrypted store is unavailable; callers fall
 // back to an empty journal instead of breaking the panel.
-export const getRuns = () => invoke<RunSummary[]>('get_runs')
+export const getRuns = () => invoke<JournalPage>('get_runs')
 
 // `expectedRevision` — ревизия, которую видит пользователь. Бэкенд сверяет её
 // с файлом и отказывает, если запускается не та версия команды.

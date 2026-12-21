@@ -178,6 +178,8 @@ export default function Deck() {
   const [items, setItems] = useState<Item[]>(() =>
     nativeApp ? [] : (JSON.parse(localStorage.getItem('demo-items') || 'null') ?? initial))
   const [journal, setJournal] = useState<Log[]>(nativeApp ? [] : demoJournal)
+  // Сколько записей журнала не удалось расшифровать (потерян ключ, порча).
+  const [skippedRuns, setSkippedRuns] = useState(0)
   const [lastRun, setLastRun] = useState<Log | null>(null)
   const [runningIds, setRunningIds] = useState<Record<number, boolean>>({})
   const [openEntry, setOpenEntry] = useState<string | null>(null)
@@ -335,9 +337,12 @@ export default function Deck() {
     let live = true
     const tick = () => {
       getRuns()
-        .then(rows => {
-          if (!live || !Array.isArray(rows)) return
-          setJournal(prev => mergeByKey(prev, rows.map(row => logFromSummary(row, itemsRef.current))))
+        .then(page => {
+          if (!live || !page || !Array.isArray(page.rows)) return
+          setJournal(prev =>
+            mergeByKey(prev, page.rows.map(row => logFromSummary(row, itemsRef.current))))
+          // Нечитаемые записи не исчезают молча: пользователь видит их число.
+          setSkippedRuns(page.skipped || 0)
         })
         .catch(() => { /* encrypted store unavailable: keep the last journal */ })
     }
@@ -703,6 +708,12 @@ export default function Deck() {
         {page === 2 && (
           <>
             <div className="logTitle"><h2>Журнал запусков</h2></div>
+            {skippedRuns > 0 && (
+              <p role="status">
+                {skippedRuns} записей не удалось прочитать: возможно, потерян ключ истории.
+                Остальные записи показаны ниже.
+              </p>
+            )}
             <div className="logBox">
               <div className="entry headings">
                 <span>Скрипт</span><span>Источник</span><span>Время</span><span>Длительность</span><span>Статус</span><span />

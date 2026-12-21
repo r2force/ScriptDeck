@@ -1,16 +1,20 @@
-//! Encrypted run history stored in SQLite next to the portable root.
+//! Run history stored in SQLite next to the portable root.
 //!
-//! Every record is serialized to JSON and encrypted with AES-256-GCM
-//! before it is written, so the database files never contain command
-//! names, button names, output or any other record field in clear text.
-//! Only the record id and the start timestamp (needed for ordering and
-//! pruning) stay readable. The 32-byte key lives in a separate file
-//! beside the database; losing the key makes the history unreadable,
-//! which is the intended behaviour.
+//! **What this protects and what it does not.** The journal keeps only
+//! metadata: button name, source, times, exit code, duration and an
+//! error text. Command text, stdout and stderr are never persisted at
+//! all — the command is executed from the saved panel and output is shown
+//! in the UI for the current session only (AGENTS.md, plan R9).
 //!
-//! Stdout/stderr and the command text are never persisted at all: the
-//! command is executed from the saved panel, and output is shown in the
-//! UI for the current session only (AGENTS.md, plan R9).
+//! Records are additionally encrypted with AES-256-GCM, but the key sits
+//! in a file next to the database: anyone who can read the database can
+//! read the key. So this layer is obfuscation, not protection — the real
+//! boundary is the ACL of the data folder. Do not rely on it against a
+//! reader of the folder.
+//!
+//! Losing the key makes the journal unreadable; the store then reports
+//! how many rows it could not decode instead of silently returning an
+//! empty list.
 
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
@@ -66,6 +70,15 @@ pub enum HistoryError {
     Key(String),
 }
 
+/// One page of the journal plus the number of rows that could not be
+/// decoded (a lost or replaced key, damaged payload).
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub rows: Vec<RunSummary>,
+    pub skipped: usize,
+}
+
 pub struct HistoryStore {
     db_path: PathBuf,
     key: [u8; KEY_LEN],
@@ -117,9 +130,11 @@ impl HistoryStore {
     }
 
     /// Returns the newest records first. Rows that cannot be decrypted
-    /// (for example after the key file was lost) are skipped instead of
-    /// failing the whole list.
-    pub fn list(&self, limit: usize) -> Result<Vec<RunSummary>, HistoryError> {
+    /// (for example after the key file was lost) are counted in
+    /// [`HistoryPage::skipped`] instead of failing the whole list, so the
+    /// UI can say «N записей не удалось прочитать» rather than showing an
+    /// empty journal without explanation.
+    pub fn list(&self, limit: usize) -> Result<HistoryPage, HistoryError> {
         let conn = self.connection()?;
         let mut stmt = conn
             .prepare(
@@ -137,15 +152,18 @@ impl HistoryStore {
             })
             .map_err(|e| HistoryError::Db(e.to_string()))?;
         let cipher = cipher(&self.key);
-        let mut summaries = Vec::new();
+        let mut page = HistoryPage::default();
         for row in rows {
             let Ok((id, nonce, payload)) = row else {
+                page.skipped += 1;
                 continue;
             };
             let Ok(id) = Uuid::parse_str(&id) else {
+                page.skipped += 1;
                 continue;
             };
             if nonce.len() != NONCE_LEN {
+                page.skipped += 1;
                 continue;
             }
             let Ok(plaintext) = cipher.decrypt(
@@ -155,14 +173,16 @@ impl HistoryStore {
                     aad: id.as_bytes(),
                 },
             ) else {
+                page.skipped += 1;
                 continue;
             };
             let Ok(summary) = serde_json::from_slice::<RunSummary>(&plaintext) else {
+                page.skipped += 1;
                 continue;
             };
-            summaries.push(summary);
+            page.rows.push(summary);
         }
-        Ok(summaries)
+        Ok(page)
     }
 
     fn connection(&self) -> Result<Connection, HistoryError> {
@@ -231,18 +251,22 @@ fn cipher(key: &[u8; KEY_LEN]) -> Aes256Gcm {
     Aes256Gcm::new_from_slice(key).expect("32-byte key is valid for AES-256-GCM")
 }
 
-fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
-    if path.exists() {
-        let bytes = std::fs::read(path)
-            .map_err(|e| HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}")))?;
-        if bytes.len() == KEY_LEN {
-            let mut key = [0u8; KEY_LEN];
-            key.copy_from_slice(&bytes);
-            return Ok(key);
-        }
+fn read_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}")))?;
+    if bytes.len() != KEY_LEN {
         return Err(HistoryError::Key(
             "Файл ключа истории повреждён: неверная длина".into(),
         ));
+    }
+    let mut key = [0u8; KEY_LEN];
+    key.copy_from_slice(&bytes);
+    Ok(key)
+}
+
+fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
+    if path.exists() {
+        return read_key(path);
     }
     let mut key = [0u8; KEY_LEN];
     rand::thread_rng().fill_bytes(&mut key);
@@ -251,6 +275,26 @@ fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
             HistoryError::Key(format!("Не удалось создать папку ключа истории: {e}"))
         })?;
     }
+    // The key is written to a private temporary file and hard-linked into
+    // place: another process that opens the key between creation and
+    // write (the old `create_new` + `write_all`) read zero bytes and
+    // disabled the journal for the whole session.
+    let tmp = path.with_extension(format!("key.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, key)
+        .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ истории: {e}")))?;
+    let published = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match published {
+        Ok(()) => Ok(key),
+        // Another process published its key first: use theirs so both
+        // processes share one journal.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key(path),
+        // Filesystems without hard links keep the exclusive-create path.
+        Err(_) => create_key_exclusively(path, key),
+    }
+}
+
+fn create_key_exclusively(path: &Path, key: [u8; KEY_LEN]) -> Result<[u8; KEY_LEN], HistoryError> {
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -261,21 +305,7 @@ fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
                 .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ истории: {e}")))?;
             Ok(key)
         }
-        // Another process created the key between our check and create:
-        // use theirs so both processes share one history.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let bytes = std::fs::read(path).map_err(|e| {
-                HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}"))
-            })?;
-            if bytes.len() == KEY_LEN {
-                let mut key = [0u8; KEY_LEN];
-                key.copy_from_slice(&bytes);
-                return Ok(key);
-            }
-            Err(HistoryError::Key(
-                "Файл ключа истории повреждён: неверная длина".into(),
-            ))
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key(path),
         Err(e) => Err(HistoryError::Key(format!(
             "Не удалось создать ключ истории: {e}"
         ))),
@@ -312,8 +342,9 @@ mod tests {
         let store = store(dir.path());
         let record = summary("Секретное имя кнопки", Utc::now());
         store.record(&record).unwrap();
-        let listed = store.list(10).unwrap();
-        assert_eq!(listed, vec![record]);
+        let page = store.list(10).unwrap();
+        assert_eq!(page.rows, vec![record]);
+        assert_eq!(page.skipped, 0);
     }
 
     #[test]
@@ -345,7 +376,7 @@ mod tests {
         let record = summary("Отчёт", Utc::now());
         store(dir.path()).record(&record).unwrap();
         let reopened = store(dir.path());
-        assert_eq!(reopened.list(10).unwrap(), vec![record]);
+        assert_eq!(reopened.list(10).unwrap().rows, vec![record]);
     }
 
     #[test]
@@ -356,7 +387,11 @@ mod tests {
             .unwrap();
         std::fs::remove_file(dir.path().join("history.key")).unwrap();
         let reopened = store(dir.path());
-        assert!(reopened.list(10).unwrap().is_empty());
+        let page = reopened.list(10).unwrap();
+        // The rows exist but cannot be decrypted: the UI is told how many
+        // instead of seeing an empty journal.
+        assert!(page.rows.is_empty());
+        assert_eq!(page.skipped, 1, "unreadable rows must be counted");
     }
 
     #[test]
@@ -368,10 +403,28 @@ mod tests {
         let b = summary("Кнопка B", Utc::now());
         first.record(&a).unwrap();
         second.record(&b).unwrap();
-        let listed = first.list(10).unwrap();
-        assert_eq!(listed.len(), 2);
-        assert!(listed.contains(&a));
-        assert!(listed.contains(&b));
+        let page = first.list(10).unwrap();
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.rows.contains(&a));
+        assert!(page.rows.contains(&b));
+    }
+
+    #[test]
+    fn key_creation_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = store(dir.path());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert_eq!(
+            std::fs::metadata(dir.path().join("history.key"))
+                .unwrap()
+                .len(),
+            KEY_LEN as u64
+        );
     }
 
     #[test]
@@ -381,7 +434,7 @@ mod tests {
         let b = store(dir.path());
         let record = summary("Общая", Utc::now());
         a.record(&record).unwrap();
-        assert_eq!(b.list(10).unwrap(), vec![record]);
+        assert_eq!(b.list(10).unwrap().rows, vec![record]);
     }
 
     #[test]
@@ -395,8 +448,8 @@ mod tests {
         store.record(&old).unwrap();
         let fresh = summary("Новая", Utc::now());
         store.record(&fresh).unwrap();
-        let listed = store.list(10).unwrap();
-        assert_eq!(listed, vec![fresh]);
+        let page = store.list(10).unwrap();
+        assert_eq!(page.rows, vec![fresh]);
     }
 
     #[test]
@@ -406,7 +459,7 @@ mod tests {
         let store = store(dir.path());
         let record = summary("После миграции", Utc::now());
         store.record(&record).unwrap();
-        assert_eq!(store.list(10).unwrap(), vec![record]);
+        assert_eq!(store.list(10).unwrap().rows, vec![record]);
     }
 
     #[test]

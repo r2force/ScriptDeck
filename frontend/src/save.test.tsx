@@ -49,7 +49,7 @@ function backend(initial:Partial<WireDeck>={}){
       case 'get_deck':
         return Promise.resolve(clone(stored))
       case 'get_runs':
-        return Promise.resolve([])
+        return Promise.resolve({rows:[],skipped:0})
       case 'service_status':
         return Promise.resolve({state:'stopped',installed:true,running:false})
       case 'preview_cron':
