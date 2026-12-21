@@ -19,3 +19,7 @@ Cargo.lock.tmp
 .DS_Store
 
 /ScriptDeck-win-x64.zip
+
+# local CI helpers (never committed)
+.local-collect-ann.py
+fmt.patch
