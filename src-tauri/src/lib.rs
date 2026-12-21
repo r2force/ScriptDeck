@@ -45,3 +45,35 @@ pub fn run_summary(
         error: result.error.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Tauri executes a command declared as a plain `fn` on the main
+    /// thread, so a blocking body (panel lock, SQLite, SCM) freezes the
+    /// window. This scan fails when a new command forgets `async` or
+    /// `#[tauri::command(async)]`.
+    #[test]
+    fn every_command_runs_off_the_main_thread() {
+        let source =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs"))
+                .expect("main.rs must be readable");
+        let lines: Vec<&str> = source.lines().collect();
+        let mut commands = 0;
+        for (index, line) in lines.iter().enumerate() {
+            let declaration = line.trim();
+            if !declaration.starts_with("#[tauri::command") {
+                continue;
+            }
+            commands += 1;
+            let blocking = declaration.contains("(async)");
+            let next = lines.get(index + 1).copied().unwrap_or_default();
+            assert!(
+                blocking || next.trim_start().starts_with("async fn"),
+                "строка {}: команда выполняется на главном потоке — добавьте \
+                 #[tauri::command(async)] или сделайте функцию async: {next}",
+                index + 2
+            );
+        }
+        assert_eq!(commands, 9, "список команд изменился, проверьте тест");
+    }
+}

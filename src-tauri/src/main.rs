@@ -9,12 +9,16 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
+/// Every IPC command runs on the blocking pool (`#[tauri::command(async)]`):
+/// a command without it executes on the main thread, so a panel lock held by
+/// another window (up to four seconds), a SQLite read or an SCM query would
+/// freeze the window. `run_button` is a real `async fn` for the same reason.
 struct AppState {
     paths: PortablePaths,
     history: Result<HistoryStore, String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> {
     load_deck(&state.paths.deck_file()).map_err(|error| {
         log_app(&state.paths, &format!("deck load failed: {error}"));
@@ -24,7 +28,7 @@ fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> {
 
 /// Persists the panel, checking the expected revision and returning the
 /// new one so the UI can confirm what was actually written.
-#[tauri::command]
+#[tauri::command(async)]
 fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<u64, String> {
     match save_deck(&state.paths.deck_file(), &deck) {
         Ok(revision) => {
@@ -38,7 +42,7 @@ fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<u64, String
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_runs(state: tauri::State<'_, AppState>) -> Result<Vec<RunSummary>, String> {
     state
         .history
@@ -48,7 +52,7 @@ fn get_runs(state: tauri::State<'_, AppState>) -> Result<Vec<RunSummary>, String
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn preview_cron(expression: String, count: usize) -> Result<Vec<String>, String> {
     let cron = CronExpression::parse(&expression).map_err(|e| e.to_string())?;
     Ok(cron
@@ -124,7 +128,7 @@ async fn run_button(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
     let cancelled = app.state::<Arc<RunManager>>().cancel(button_id);
     let state = app.state::<AppState>();
@@ -132,12 +136,12 @@ fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
     cancelled
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn service_status() -> windows_service::Status {
     windows_service::status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     log_app(&state.paths, "service install requested");
     windows_service::request_elevation(&state.paths.root, true).map_err(|error| {
@@ -149,7 +153,7 @@ fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     log_app(&state.paths, "service uninstall requested");
     windows_service::request_elevation(&state.paths.root, false).map_err(|error| {
