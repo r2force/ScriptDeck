@@ -282,7 +282,7 @@ fn service_entry() -> Result<(), String> {
     // The panel is re-read only when the file actually changed: parsing
     // every expression once a second is wasted work. The stamp is
     // modification time plus size, which catches an atomic replace.
-    let mut cached: Option<(Option<(SystemTime, u64)>, Result<deck_core::Deck, String>)> = None;
+    let mut cached: Option<PanelCache> = None;
 
     while !stopping.load(Ordering::SeqCst) {
         let stamp = file_stamp(&deck_path);
@@ -489,6 +489,12 @@ fn record_failure(
 
 /// Appends one line to the service log. Concurrent run threads
 /// serialize on the lock so lines never interleave.
+/// Last known file stamp (modification time and size) and the parse result
+/// that belongs to it. Clippy objected to the inline tuple: it is a named
+/// concept, not an accident.
+type PanelStamp = Option<(SystemTime, u64)>;
+type PanelCache = (PanelStamp, Result<deck_core::Deck, String>);
+
 fn write_service_log(message: &str) {
     static LOG_LOCK: Mutex<()> = Mutex::new(());
     // The root never changes for the life of the process: parsing the
