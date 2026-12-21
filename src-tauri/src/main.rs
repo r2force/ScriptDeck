@@ -162,10 +162,10 @@ fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     })
 }
 
-/// Windows 11 paints the native title bar with the application
-/// palette, so the caption and its minimize/maximize/close controls
-/// match the dark UI. Windows 10 does not know these attributes,
-/// ignores the calls and keeps the system caption.
+// Windows 11 paints the native title bar with the application
+// palette, so the caption and its minimize/maximize/close controls
+// match the dark UI. Windows 10 does not know these attributes,
+// ignores the calls and keeps the system caption.
 #[cfg(windows)]
 #[link(name = "dwmapi")]
 extern "system" {
@@ -182,10 +182,11 @@ fn style_titlebar(window: &tauri::WebviewWindow) {
     let caption: u32 = 0x001d1716;
     let text: u32 = 0x00f8f5f4;
     let border: u32 = 0x002f2826;
+    let hwnd = hwnd.0 as isize;
     unsafe {
-        DwmSetWindowAttribute(hwnd as isize, DWMWA_CAPTION_COLOR, &caption, 4);
-        DwmSetWindowAttribute(hwnd as isize, DWMWA_TEXT_COLOR, &text, 4);
-        DwmSetWindowAttribute(hwnd as isize, DWMWA_BORDER_COLOR, &border, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, 4);
     }
 }
 
