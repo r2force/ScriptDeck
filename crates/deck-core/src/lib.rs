@@ -180,9 +180,10 @@ impl PortablePaths {
             webview: root.join("data/webview"),
             root,
         };
-        for dir in [
-            &p.config, &p.data, &p.images, &p.scripts, &p.logs, &p.temp, &p.webview,
-        ] {
+        // `images`/`scripts` stay in the struct (old installs have the
+        // folders and the model may grow import/export later) but are no
+        // longer created: nothing reads or writes them (F-19).
+        for dir in [&p.config, &p.data, &p.logs, &p.temp, &p.webview] {
             fs::create_dir_all(dir)
                 .map_err(|e| format!("Не удаётся создать {}: {e}", dir.display()))?;
         }
@@ -218,7 +219,10 @@ impl PortablePaths {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !name.starts_with("scriptdeck-") {
+            // Run scripts are `scriptdeck-<uuid>.ps1`; the per-button lock
+            // files are `.scriptdeck-run-<id>.lock` and used to be missed by
+            // this filter.
+            if !name.starts_with("scriptdeck-") && !name.starts_with(".scriptdeck-run-") {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -509,6 +513,32 @@ mod tests {
         deck.columns = 4;
         assert_eq!(save_deck(&path, &deck).unwrap(), 1);
         assert_eq!(load_deck(&path).unwrap().columns, 4);
+    }
+
+    /// F-19: the lock file of a deleted button used to live forever,
+    /// because the sweep only looked at `scriptdeck-*` names.
+    #[test]
+    fn a_stale_button_lock_is_removed_and_a_fresh_one_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("ScriptDeck.exe");
+        fs::write(&exe, b"stub").unwrap();
+        let paths = PortablePaths::beside(&exe).unwrap();
+        let stale = paths.temp.join(".scriptdeck-run-11111111.lock");
+        let fresh = paths.temp.join(".scriptdeck-run-22222222.lock");
+        fs::write(&stale, b"").unwrap();
+        fs::write(&fresh, b"").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let _ = PortablePaths::beside(&exe).unwrap();
+
+        assert!(!stale.exists(), "a month-old lock must be swept");
+        assert!(fresh.exists(), "a lock of a live run must stay");
     }
 
     #[test]

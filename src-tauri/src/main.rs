@@ -69,7 +69,12 @@ async fn run_button(
     button_id: Uuid,
     expected_revision: Option<u64>,
 ) -> Result<RunOutput, String> {
-    let deck = load_deck(&state.paths.deck_file())?;
+    // The read is a blocking file operation: it belongs on the blocking
+    // pool, not in the async runtime thread that serves the UI (F-19).
+    let deck_path = state.paths.deck_file();
+    let deck = tauri::async_runtime::spawn_blocking(move || load_deck(&deck_path))
+        .await
+        .map_err(|error| format!("Не удалось прочитать панель: {error}"))??;
     // `expected_revision` — ревизия, которую видит окно. Запускать кнопку из
     // другой версии панели нельзя: исполнилась бы не та команда, что на экране.
     if expected_revision.is_some_and(|expected| deck.revision != expected) {
@@ -214,14 +219,33 @@ fn record_failure(state: &AppState, button: &deck_core::ScriptButton, source: &s
 }
 
 fn log_app(paths: &PortablePaths, message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paths.logs.join("app.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339());
+    let _ = scriptdeck::append_log(&paths.logs.join("app.log"), message);
+}
+
+/// `windows_subsystem = "windows"` swallows `eprintln!`, so a startup
+/// failure used to look like "the app does not start at all". The user gets
+/// the reason in a message box instead (F-19).
+#[cfg(windows)]
+fn fatal(message: &str) -> ! {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    eprintln!("{message}");
+    let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    let caption: Vec<u16> = "ScriptDeck".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
+    std::process::exit(2)
+}
+
+#[cfg(not(windows))]
+fn fatal(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(2)
 }
 
 fn main() {
@@ -275,11 +299,14 @@ fn main() {
     if !scriptdeck::single_instance::acquire() {
         return;
     }
-    let exe = std::env::current_exe().expect("cannot resolve executable path");
-    let paths = PortablePaths::beside(&exe).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(2)
-    });
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => fatal(&format!("Не удалось определить путь к приложению: {error}")),
+    };
+    let paths = match PortablePaths::beside(&exe) {
+        Ok(paths) => paths,
+        Err(error) => fatal(&error),
+    };
     #[cfg(windows)]
     {
         // WebView2: pin the portable profile (and the bundled fixed

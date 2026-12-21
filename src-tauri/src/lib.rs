@@ -78,6 +78,31 @@ pub fn run_summary(
 
 #[cfg(test)]
 mod tests {
+    /// F-19: a 2 MiB log is renamed instead of growing forever, and the
+    /// single old generation is replaced rather than accumulated.
+    #[test]
+    fn a_full_log_is_rotated_and_only_one_old_copy_is_kept() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log/app.log");
+        let chunk = vec![b'x'; (crate::LOG_LIMIT as usize) + 1];
+        for _ in 0..3 {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .unwrap();
+            file.write_all(&chunk).unwrap();
+            crate::append_log(&log, "after rotation").unwrap();
+        }
+        let rotated = log.with_extension("log.1");
+        assert!(rotated.exists(), "the full file must be kept as one old copy");
+        let current = std::fs::metadata(&log).unwrap().len();
+        assert!(current < crate::LOG_LIMIT, "rotated log is {current} bytes");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("after rotation"));
+    }
+
     #[test]
     fn a_failed_run_gets_a_journal_row_without_the_command() {
         let button = deck_core::ScriptButton {
@@ -147,6 +172,28 @@ mod tests {
         }
         assert_eq!(commands, 9, "список команд изменился, проверьте тест");
     }
+}
+
+/// Log files are append-only and the service runs for months, so a file that
+/// reaches this size is renamed to `<name>.1` (one old generation, older one
+/// is replaced). Without this, `log/app.log` and `log/service.log` grow
+/// forever (F-19).
+pub const LOG_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// Appends one timestamped line, rotating the file first when it is full.
+pub fn append_log(path: &std::path::Path, message: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let full = std::fs::metadata(path).map(|m| m.len() >= LOG_LIMIT).unwrap_or(false);
+    if full {
+        let previous = path.with_extension("log.1");
+        let _ = std::fs::remove_file(&previous);
+        let _ = std::fs::rename(path, &previous);
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339())
 }
 
 /// One window per user session. Two windows over one `deck.json` make every

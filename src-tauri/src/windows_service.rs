@@ -505,14 +505,7 @@ fn write_service_log(message: &str) {
     let _guard = LOG_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("log/service.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339());
-    }
+    let _ = crate::append_log(&root.join("log/service.log"), message);
 }
 
 #[cfg(test)]
