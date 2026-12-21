@@ -125,6 +125,31 @@ describe('journal from the encrypted store',()=>{
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('reorders buttons from the keyboard in edit mode',async()=>{
+    const put:unknown[]=[]
+    const twoButtons={...deckFixture,buttons:[...deckFixture.buttons,{...deckFixture.buttons[0],id:'33333333-3333-3333-3333-333333333333',name:'Логи'}]}
+    invokeMock.mockImplementation((cmd:string,args?:{deck?:unknown})=>{
+      if(cmd==='get_deck')return Promise.resolve(twoButtons)
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
+      if(cmd==='put_deck'){put.push(args?.deck);return Promise.resolve(8)}
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(screen.getByRole('button',{name:'Настроить'}))
+    expect(await screen.findByRole('button',{name:'Готово'})).toBeInTheDocument()
+    const before=screen.getAllByLabelText(/^Изменить: /).map(b=>b.getAttribute('aria-label'))
+    await userEvent.click(screen.getAllByRole('button',{name:/Переместить правее: /})[0])
+    await waitFor(()=>{
+      const after=screen.getAllByLabelText(/^Изменить: /).map(b=>b.getAttribute('aria-label'))
+      expect(after[0]).toBe(before[1])
+      expect(after[1]).toBe(before[0])
+    })
+    await waitFor(()=>expect(put.length).toBeGreaterThan(0),{timeout:2000})
+    const saved=(put.at(-1) as {buttons:{name:string}[]}).buttons.map(b=>b.name)
+    expect(saved[0]).toBe(before[1]!.replace('Изменить: ',''))
+  })
+
   it('reports unreadable journal rows instead of an empty journal',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})

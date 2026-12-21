@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react
 import {
   LayoutGrid, CalendarDays, History, Settings2, Terminal, DatabaseBackup, BrushCleaning,
   Globe, FolderSync, Server, HardDrive, CodeXml, Play, Plus, Ellipsis, ArrowRight, Check, X,
-  Clock3, Hand, CalendarClock, ChevronRight, SlidersHorizontal, Trash2, GripVertical, Pause,
+  Clock3, Hand, CalendarClock, ChevronLeft, ChevronRight, SlidersHorizontal, Trash2, GripVertical, Pause,
   Square, Menu, Monitor, RotateCcw, TriangleAlert,
 } from 'lucide-react'
 import './deck.css'
@@ -16,6 +16,11 @@ import {
 } from './ipc'
 
 const nativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+// Демо-режим (localStorage, выдуманный журнал) — только для разработки:
+// в production-сборке `import.meta.env.DEV` равно false, и весь демо-путь
+// вырезается сборщиком.
+const demoMode = !nativeApp && import.meta.env.DEV
 const pages = ['Панель', 'Расписание', 'Журнал', 'Настройки']
 const symbols = [LayoutGrid, CalendarDays, History, Settings2]
 const icons = [DatabaseBackup, BrushCleaning, Globe, FolderSync, Server, HardDrive, CodeXml, Terminal]
@@ -176,8 +181,8 @@ export default function Deck() {
   const [menu, toggle] = useState(false)
   const [edit, setEdit] = useState(false)
   const [items, setItems] = useState<Item[]>(() =>
-    nativeApp ? [] : (JSON.parse(localStorage.getItem('demo-items') || 'null') ?? initial))
-  const [journal, setJournal] = useState<Log[]>(nativeApp ? [] : demoJournal)
+    demoMode ? (JSON.parse(localStorage.getItem('demo-items') || 'null') ?? initial) : initial)
+  const [journal, setJournal] = useState<Log[]>(demoMode ? demoJournal : [])
   // Сколько записей журнала не удалось расшифровать (потерян ключ, порча).
   const [skippedRuns, setSkippedRuns] = useState(0)
   const [lastRun, setLastRun] = useState<Log | null>(null)
@@ -185,10 +190,10 @@ export default function Deck() {
   const [openEntry, setOpenEntry] = useState<string | null>(null)
   const [draft, setDraft] = useState<Item | null>(null)
   const [filter, filterBy] = useState('Все')
-  const [cols, columns] = useState(nativeApp ? 4 : Number(localStorage.getItem('demo-cols')) || 4)
-  const [rows, setRows] = useState(Number(localStorage.getItem('demo-rows')) || 2)
-  const [buttonSize, setButtonSize] = useState(Number(localStorage.getItem('demo-size')) || 100)
-  const [loaded, setLoaded] = useState(!nativeApp)
+  const [cols, columns] = useState(demoMode ? Number(localStorage.getItem('demo-cols')) || 4 : 4)
+  const [rows, setRows] = useState(demoMode ? Number(localStorage.getItem('demo-rows')) || 2 : 2)
+  const [buttonSize, setButtonSize] = useState(demoMode ? Number(localStorage.getItem('demo-size')) || 100 : 100)
+  const [loaded, setLoaded] = useState(demoMode)
   const [notice, setNotice] = useState('')
   // Валидность черновика расписания сообщает CronField: проверяет её Rust
   // через preview_cron, поэтому второго валидатора в UI нет.
@@ -276,7 +281,7 @@ export default function Deck() {
   // keystroke, and no write at all when the panel did not change (R1).
   useEffect(() => {
     if (!loaded) return
-    if (!nativeApp) {
+    if (demoMode) {
       localStorage.setItem('demo-items', JSON.stringify(items))
       localStorage.setItem('demo-cols', String(cols))
       localStorage.setItem('demo-rows', String(rows))
@@ -405,6 +410,18 @@ export default function Deck() {
     window.addEventListener('keydown', esc)
     return () => window.removeEventListener('keydown', esc)
   }, [])
+
+  // Единая точка перестановки: и drag-and-drop, и кнопки для клавиатуры.
+  const moveItem = (from: number, to: number) => {
+    setItems(current => {
+      if (from === to || from < 0 || to < 0 || from >= current.length || to >= current.length) {
+        return current
+      }
+      const next = [...current]
+      next.splice(to, 0, ...next.splice(from, 1))
+      return next
+    })
+  }
 
   function add() {
     setDraft({
@@ -634,9 +651,7 @@ export default function Deck() {
                     onDragOver={e => e.preventDefault()}
                     onDrop={() => {
                       if (edit && drag.current >= 0) {
-                        const a = [...items]
-                        a.splice(i, 0, ...a.splice(drag.current, 1))
-                        setItems(a)
+                        moveItem(drag.current, i)
                         drag.current = -1
                       }
                     }}
@@ -651,6 +666,26 @@ export default function Deck() {
                       </span>
                       <i>{edit ? <GripVertical size={18} /> : <Play size={15} fill="currentColor" />}</i>
                     </button>
+                    {edit && (
+                      // Перетаскивание недоступно с клавиатуры, поэтому в
+                      // режиме правки рядом есть кнопки перемещения.
+                      <span className="moveArrows">
+                        <button
+                          aria-label={'Переместить левее: ' + item.name}
+                          disabled={i === 0}
+                          onClick={() => moveItem(i, i - 1)}
+                        >
+                          <ChevronLeft size={16} />
+                        </button>
+                        <button
+                          aria-label={'Переместить правее: ' + item.name}
+                          disabled={i === items.length - 1}
+                          onClick={() => moveItem(i, i + 1)}
+                        >
+                          <ChevronRight size={16} />
+                        </button>
+                      </span>
+                    )}
                     <button className="dots" aria-label={'Изменить: ' + item.name} onClick={() => setDraft(item)}>
                       <Ellipsis size={21} />
                     </button>

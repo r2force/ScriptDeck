@@ -72,10 +72,8 @@ async fn run_button(
     let deck = load_deck(&state.paths.deck_file())?;
     // `expected_revision` — ревизия, которую видит окно. Запускать кнопку из
     // другой версии панели нельзя: исполнилась бы не та команда, что на экране.
-    if let Some(expected) = expected_revision {
-        if deck.revision != expected {
-            return Err("Панель изменилась после последнего сохранения; повторите запуск".into());
-        }
+    if expected_revision.is_some_and(|expected| deck.revision != expected) {
+        return Err("Панель изменилась после последнего сохранения; повторите запуск".into());
     }
     let button = deck
         .buttons

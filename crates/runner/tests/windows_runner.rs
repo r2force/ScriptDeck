@@ -263,7 +263,9 @@ fn long_output_keeps_the_last_lines() {
     let result = RunManager::default().run(root.path(), &button).unwrap();
     assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
     assert!(result.output_truncated, "output must be reported truncated");
-    assert!(result.stdout.starts_with("line 1\n"), "head lost");
+    // PowerShell writes CRLF, so only the beginning of the first line is
+    // stable across versions.
+    assert!(result.stdout.starts_with("line 1"), "head lost");
     assert!(
         result.stdout.contains("THE-END"),
         "the tail of the output must survive"
