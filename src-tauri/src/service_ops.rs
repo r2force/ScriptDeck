@@ -336,9 +336,12 @@ pub fn install<T: Tool>(
     layout: &InstallLayout,
     waits: Waits,
 ) -> Result<(), String> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?;
+    // A verbatim path must not reach `sc.exe`/`icacls.exe` or the
+    // registered root: the service would start with `\\?\` paths.
+    let root = deck_core::plain_path(
+        root.canonicalize()
+            .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?,
+    );
     match query_state(tool)? {
         ServiceState::Missing => {
             // A leftover binary from an interrupted uninstall blocks the

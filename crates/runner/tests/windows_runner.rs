@@ -150,3 +150,47 @@ fn cmd_shell_runs_from_a_path_with_spaces() {
         result.stdout
     );
 }
+
+// F-05: `canonicalize()` returns a verbatim (`\\?\`) path. Passing it as
+// the working directory made cmd.exe fall back to C:\Windows ("UNC paths
+// are not supported"), so the script ran in the wrong folder.
+#[test]
+fn cmd_runs_in_the_configured_working_directory() {
+    let (root, mut button) = fixture("echo CWD=%CD%", 10);
+    button.shell = Shell::Cmd;
+    let expected = deck_core::plain_path(fs::canonicalize(root.path()).unwrap());
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(
+        !result.stdout.to_lowercase().contains("unc"),
+        "stdout: {}",
+        result.stdout
+    );
+    let printed = result
+        .stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("CWD="))
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    assert_eq!(
+        printed,
+        expected.display().to_string().to_lowercase(),
+        "cmd must start in the configured folder, stdout: {}",
+        result.stdout
+    );
+}
+
+// F-05 acceptance for PowerShell: `Get-Location` must not show a verbatim
+// path, which breaks relative paths in native tools.
+#[test]
+fn powershell_sees_a_plain_working_directory() {
+    let (root, button) = fixture("(Get-Location).Path", 10);
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(
+        !result.stdout.contains(r"\\?\"),
+        "stdout: {}",
+        result.stdout
+    );
+}

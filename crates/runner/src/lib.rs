@@ -9,7 +9,7 @@
 //! past its deadline. Output reading is additionally bounded by a
 //! documented grace period.
 
-use deck_core::{ScriptButton, Shell};
+use deck_core::{plain_path, ScriptButton, Shell};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -157,9 +157,13 @@ fn run_windows(
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-    let root = root
-        .canonicalize()
-        .map_err(|e| RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}")))?;
+    // The shell must not receive a verbatim (`\\?\`) path: `cmd.exe`
+    // refuses it as a working directory and PowerShell shows it in
+    // `Get-Location`, which breaks relative paths in some tools.
+    let root = plain_path(
+        root.canonicalize()
+            .map_err(|e| RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}")))?,
+    );
     let workdir = resolve_workdir(&root, &button.working_dir)?;
     let ext = match button.shell {
         Shell::Powershell => "ps1",
@@ -323,7 +327,9 @@ fn resolve_workdir(root: &Path, configured: &str) -> Result<PathBuf, RunError> {
             resolved.display()
         )));
     }
-    Ok(resolved)
+    // `canonicalize()` yields a verbatim path on Windows; the process is
+    // started with this directory, so it has to be the plain form.
+    Ok(plain_path(resolved))
 }
 
 /// Creates the script file exclusively: the caller's unique run id makes

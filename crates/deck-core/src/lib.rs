@@ -124,6 +124,35 @@ impl Deck {
     }
 }
 
+/// Windows `canonicalize()` returns a verbatim path (`\\?\C:\…`).
+/// `cmd.exe` refuses such a path as its working directory ("UNC paths are not
+/// supported") and PowerShell shows it verbatim in `Get-Location`, so every
+/// path handed to a shell is converted back to the plain form. The `dunce`
+/// crate does the same; this keeps the dependency list unchanged.
+pub fn plain_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        // A lossy conversion would corrupt unusual file names: keep the
+        // verbatim path in that case instead of producing a wrong one.
+        if text.contains('\u{FFFD}') {
+            return path;
+        }
+        if let Some(plain) = strip_verbatim(&text) {
+            return PathBuf::from(plain);
+        }
+    }
+    path
+}
+
+/// Splits a verbatim Windows path into its plain form.
+fn strip_verbatim(text: &str) -> Option<String> {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    text.strip_prefix(r"\\?\").map(str::to_owned)
+}
+
 pub struct PortablePaths {
     pub root: PathBuf,
     pub config: PathBuf,
@@ -636,6 +665,22 @@ mod tests {
             save_deck_within(&path, &Deck::default(), Duration::from_millis(60)).unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn verbatim_paths_are_converted_back_to_plain_ones() {
+        assert_eq!(
+            strip_verbatim(r"\\?\C:\Tools\Deck").as_deref(),
+            Some(r"C:\Tools\Deck")
+        );
+        assert_eq!(
+            strip_verbatim(r"\\?\UNC\server\share").as_deref(),
+            Some(r"\\server\share")
+        );
+        assert_eq!(strip_verbatim(r"C:\Tools\Deck"), None);
+        // The public helper is a no-op where verbatim paths do not exist.
+        let path = PathBuf::from("relative/deck.json");
+        assert_eq!(plain_path(path.clone()), path);
     }
 
     #[test]

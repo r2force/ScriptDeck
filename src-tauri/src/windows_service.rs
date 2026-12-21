@@ -207,9 +207,11 @@ fn service_entry() -> Result<(), String> {
         .find(|pair| pair[0] == "--root")
         .map(|pair| PathBuf::from(&pair[1]))
         .ok_or("Не передан каталог данных службы")?;
-    let root = root_arg
-        .canonicalize()
-        .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?;
+    let root = deck_core::plain_path(
+        root_arg
+            .canonicalize()
+            .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?,
+    );
     let stopping = Arc::new(AtomicBool::new(false));
     let stop_flag = stopping.clone();
     let status_handle =
