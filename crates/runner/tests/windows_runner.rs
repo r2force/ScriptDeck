@@ -194,3 +194,42 @@ fn powershell_sees_a_plain_working_directory() {
         result.stdout
     );
 }
+
+// F-08: the process used to be started first and assigned to the Job
+// Object afterwards, so a descendant spawned immediately could escape the
+// job and survive the timeout. The child is now created suspended and
+// resumed only after assignment.
+#[test]
+fn a_descendant_started_at_launch_is_still_killed_by_the_timeout() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    let command = "start \"\" /b cmd /c \"ping -n 4 127.0.0.1 >nul & echo leaked> escaped.txt\"; Start-Sleep -Seconds 8";
+    let button = ScriptButton {
+        id: Uuid::new_v4(),
+        name: "Immediate descendant".into(),
+        icon: 0,
+        color: 0,
+        shell: Shell::Cmd,
+        command: command.into(),
+        working_dir: ".".into(),
+        timeout_seconds: 1,
+        confirm: false,
+        cron: None,
+        enabled: true,
+    };
+    let started = Instant::now();
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert!(result.timed_out, "the run must time out");
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "took {:?}",
+        started.elapsed()
+    );
+    thread::sleep(Duration::from_secs(4));
+    assert!(
+        !root.path().join("escaped.txt").exists(),
+        "a descendant started at launch must die with the job"
+    );
+}

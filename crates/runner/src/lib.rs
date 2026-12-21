@@ -25,6 +25,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 #[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
 use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(windows)]
 use std::thread::{self, JoinHandle};
@@ -156,6 +158,9 @@ fn run_windows(
 ) -> Result<RunOutput, RunError> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
+    // The process is created suspended and only resumed after it is in the
+    // job, so a child it spawns immediately is inside the job as well.
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
     // The shell must not receive a verbatim (`\\?\`) path: `cmd.exe`
     // refuses it as a working directory and PowerShell shows it in
@@ -238,7 +243,7 @@ fn run_windows(
     };
     command
         .current_dir(&workdir)
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -249,11 +254,16 @@ fn run_windows(
         .map_err(|e| RunError::Spawn(e.to_string()))?;
     let pid = child.id();
 
+    // Assignment happens before the process executes a single
+    // instruction, so a descendant spawned at startup cannot escape the
+    // job. Resuming is mandatory on both paths: a process that is never
+    // resumed would hang the run.
     // The job owns the tree: kill-on-close ends every descendant when
     // the run ends, and terminate kills the whole tree on timeout or
     // cancel. If assignment is refused (restricted environments), the
     // run still works; taskkill and the bounded read below take over.
-    let job = JobObject::assign(pid);
+    let job = JobObject::assign_handle(child.as_raw_handle() as _);
+    resume_process(child.as_raw_handle() as _);
     let mut stdout = Reader::spawn(child.stdout.take().expect("stdout was piped"));
     let mut stderr = Reader::spawn(child.stderr.take().expect("stderr was piped"));
     let limit = Duration::from_secs(button.timeout_seconds.max(1) as u64);
@@ -443,6 +453,20 @@ fn lock_exclusive(file: &fs::File) -> Result<bool, String> {
     Err(error.to_string())
 }
 
+/// Resumes a process created with CREATE_SUSPENDED. `NtResumeProcess`
+/// resumes every thread of the process, which is what a suspended child
+/// started by `Command::spawn` needs.
+#[cfg(windows)]
+fn resume_process(process: windows_sys::Win32::Foundation::HANDLE) {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtResumeProcess(process_handle: windows_sys::Win32::Foundation::HANDLE) -> i32;
+    }
+    unsafe {
+        NtResumeProcess(process);
+    }
+}
+
 /// Windows Job Object with kill-on-close: every process assigned to the
 /// job (and their descendants) is terminated when the handle closes.
 #[cfg(windows)]
@@ -450,15 +474,15 @@ struct JobObject(windows_sys::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 impl JobObject {
-    fn assign(pid: u32) -> Option<JobObject> {
+    /// Assigns an already open process handle: the child handle from
+    /// `spawn()` is used instead of reopening the process by PID, which
+    /// could hit a recycled PID and fail for no reason.
+    fn assign_handle(process: windows_sys::Win32::Foundation::HANDLE) -> Option<JobObject> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
             SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
         };
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -477,13 +501,11 @@ impl JobObject {
                 CloseHandle(job);
                 return None;
             }
-            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
             if process.is_null() {
                 CloseHandle(job);
                 return None;
             }
             let assigned = AssignProcessToJobObject(job, process);
-            CloseHandle(process);
             if assigned == 0 {
                 CloseHandle(job);
                 return None;
@@ -510,13 +532,15 @@ impl Drop for JobObject {
     }
 }
 
-/// Kills the whole tree: the job first, taskkill /T as the fallback for
-/// the case where job assignment was refused.
+/// Kills the whole tree: the job owns every descendant, so taskkill is
+/// only the fallback for the case where job assignment was refused (it
+/// would otherwise start an extra process on every timeout and cancel).
 #[cfg(windows)]
 fn terminate_tree(child: &mut Child, pid: u32, job: &Option<JobObject>) {
     use std::os::windows::process::CommandExt;
     if let Some(job) = job {
         job.terminate();
+        return;
     }
     let system = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
