@@ -1,19 +1,21 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
-  LayoutGrid, CalendarDays, History, Settings2, Terminal, DatabaseBackup, BrushCleaning,
-  Globe, FolderSync, Server, HardDrive, CodeXml, Play, Plus, Ellipsis, ArrowRight, Check, X,
-  Clock3, Hand, CalendarClock, ChevronLeft, ChevronRight, SlidersHorizontal, Trash2, GripVertical, Pause,
-  Square, Menu, Monitor, RotateCcw, TriangleAlert,
+  Play, Plus, ArrowRight, Check, X, Hand, CalendarClock, ChevronRight, SlidersHorizontal,
+  Trash2, Pause, Menu, Monitor, RotateCcw, TriangleAlert, Terminal, Server,
 } from 'lucide-react'
 import './deck.css'
 import { open } from '@tauri-apps/plugin-dialog'
-import exampleButtons from './button-examples.json'
 import CronField, { CRON_TEMPLATE } from './CronField'
 import {
   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
-  type Deck as DeckWire, type RunSummary, type ServiceStatus, type Shell,
+  type Deck as DeckWire, type ServiceStatus, type Shell,
 } from './ipc'
+import {
+  pages, symbols, icons, colors, initial, demoJournal, cronSummary, Pad, RunDetails,
+  logFromSummary, panelSignature, serviceLabels,
+  type Item, type Log,
+} from './panel'
 
 const nativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
@@ -21,160 +23,6 @@ const nativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in wind
 // в production-сборке `import.meta.env.DEV` равно false, и весь демо-путь
 // вырезается сборщиком.
 const demoMode = !nativeApp && import.meta.env.DEV
-const pages = ['Панель', 'Расписание', 'Журнал', 'Настройки']
-const symbols = [LayoutGrid, CalendarDays, History, Settings2]
-const icons = [DatabaseBackup, BrushCleaning, Globe, FolderSync, Server, HardDrive, CodeXml, Terminal]
-const colors = ['#a98aff', '#52dbbc', '#63b7ff', '#ffac61', '#ff818a', '#59d3f1', '#ee90de', '#ffcf54']
-
-type Item = {
-  id: number
-  nativeId?: string
-  name: string
-  icon: number
-  color: number
-  shell: Shell
-  command: string
-  cron: string
-  active: boolean
-  timeout: number
-  dir: string
-  ask: boolean
-}
-
-const initial: Item[] = exampleButtons.map((button, id) => ({ ...button, id, shell: button.shell as Shell }))
-
-function cronSummary(item: Item) {
-  if (!item.cron) return 'без расписания'
-  return item.active ? 'включено в планировщик' : 'выключено'
-}
-
-// Journal row as the UI shows it; `summaryOnly` marks rows that come
-// from the encrypted store (no command text, no output by design).
-type Log = {
-  key: string
-  nativeId?: string
-  name: string
-  icon: number
-  time: string
-  auto: boolean
-  result: string
-  duration: string
-  command?: string
-  shellName?: string
-  source?: string
-  stdout?: string
-  stderr?: string
-  exitCode?: number | null
-  error?: string | null
-  timedOut?: boolean
-  running?: boolean
-  summaryOnly?: boolean
-}
-
-const demoTimes = ['14:32:08', '14:25:41', '14:00:00', '13:56:20', '12:11:02', '11:45:09']
-const demoDurations = ['12,4', '0,8', '3,2', '1,6', '0,4', '5,9']
-const demoJournal: Log[] = [0, 2, 3, 1, 5, 6].map((n, i) => ({
-  key: `demo-${i}`,
-  name: initial[n].name,
-  icon: initial[n].icon,
-  time: demoTimes[i],
-  auto: i === 2,
-  result: i === 2 ? 'Ошибка' : 'Успешно',
-  duration: demoDurations[i],
-  shellName: initial[n].shell,
-  source: i === 2 ? 'Расписание' : 'Вручную',
-  exitCode: i === 2 ? 1 : 0,
-}))
-
-function Waves({ n }: { n: number }) {
-  return (
-    <svg className="waves" viewBox="0 0 220 110" preserveAspectRatio="none" aria-hidden="true">
-      {Array.from({ length: 17 }, (_, i) => (
-        <path key={i} d={`M0 ${78 + i * 2} C 76 ${112 - i * 3} 110 ${-43 + (n % 3) * 16 + i * 5} 159 ${23 + (n % 3) * 7 + i * 2} S 213 ${37 + i * 4} 245 ${-24 + i * 4}`} fill="none" stroke="currentColor" strokeWidth=".85" />
-      ))}
-    </svg>
-  )
-}
-
-function RunDetails({ log, running = false, onCancel }: { log: Log | null; running?: boolean; onCancel?: () => void }) {
-  if (!log) {
-    return <div className="console">{running ? 'Подготовка запуска…' : 'Нет подробностей запуска.'}</div>
-  }
-  const output = [
-    log.stdout && `STDOUT:\n${log.stdout}`,
-    log.stderr && `STDERR:\n${log.stderr}`,
-    log.error && `Ошибка: ${log.error}`,
-  ].filter(Boolean).join('\n\n')
-  return (
-    <section className="runDetails">
-      <dl>
-        {log.command && (<><dt>Команда</dt><dd><code>{log.command}</code></dd></>)}
-        <dt>Интерпретатор</dt><dd>{log.shellName || '—'}</dd>
-        <dt>Источник</dt><dd>{log.source || (log.auto ? 'Расписание' : 'Вручную')}</dd>
-        <dt>Запуск</dt><dd>{log.time}</dd>
-        <dt>Код выхода</dt><dd>{running ? 'Выполняется…' : log.exitCode ?? '—'}</dd>
-        <dt>Длительность</dt><dd>{running ? 'Выполняется…' : log.duration === '—' ? '—' : `${log.duration} с`}</dd>
-      </dl>
-      <h3>Вывод команды</h3>
-      <pre>
-        {output ||
-          (running
-            ? 'Ожидание вывода…'
-            : log.summaryOnly
-              ? 'Журнал хранит зашифрованную сводку: без текста команд и вывода.'
-              : 'Вывод отсутствует.')}
-      </pre>
-      {running && onCancel && (
-        <button className="control" onClick={onCancel}><Square />Остановить</button>
-      )}
-    </section>
-  )
-}
-
-function logFromSummary(row: RunSummary, items: Item[]): Log {
-  const item = items.find(candidate => candidate.nativeId === row.buttonId)
-  const result = row.cancelled
-    ? 'Отменено'
-    : row.timedOut || row.error || row.exitCode !== 0
-      ? 'Ошибка'
-      : 'Успешно'
-  return {
-    key: row.id || `${row.buttonId}-${row.startedAt}`,
-    nativeId: row.buttonId,
-    name: row.buttonName,
-    icon: item?.icon ?? 0,
-    time: new Date(row.startedAt).toLocaleString('ru-RU'),
-    auto: row.source === 'Расписание',
-    result,
-    duration: (row.durationMs / 1000).toFixed(1),
-    shellName: row.shell,
-    source: row.source,
-    exitCode: row.exitCode,
-    error: row.error,
-    timedOut: row.timedOut,
-    summaryOnly: true,
-  }
-}
-
-// Канонический отпечаток панели: по нему решается, нужна ли запись вообще.
-// Благодаря ему загрузка панели не пишет файл, а ревизия не растёт на старте.
-function panelSignature(columns: number, rows: number, size: number, items: Item[]) {
-  return JSON.stringify([
-    columns, rows, size,
-    items.map(i => [i.nativeId ?? '', i.name, i.icon, i.color, i.shell, i.command,
-      i.dir, i.timeout, i.ask, i.cron, i.active]),
-  ])
-}
-
-const serviceLabels: Record<string, string> = {
-  missing: 'не установлена',
-  stopped: 'остановлена',
-  startPending: 'запускается',
-  stopPending: 'останавливается',
-  running: 'работает',
-  paused: 'на паузе',
-  error: 'неизвестное состояние',
-}
 
 export default function Deck() {
   const [page, go] = useState(0)
@@ -639,59 +487,19 @@ export default function Deck() {
               </div>
             )}
             <div className="pads" style={{ '--cols': cols, '--rows': rows, '--button-scale': buttonSize / 100 } as CSSProperties}>
-              {items.map((item, i) => {
-                const Icon = icons[item.icon]
-                return (
-                  <div
-                    key={item.id}
-                    className={'pad ' + (edit ? 'moving' : '')}
-                    style={{ '--c': colors[item.icon] } as CSSProperties}
-                    draggable={edit}
-                    onDragStart={() => { drag.current = i }}
-                    onDragOver={e => e.preventDefault()}
-                    onDrop={() => {
-                      if (edit && drag.current >= 0) {
-                        moveItem(drag.current, i)
-                        drag.current = -1
-                      }
-                    }}
-                  >
-                    <Waves n={item.icon} />
-                    <button className="padFace" onClick={() => (edit ? setDraft(item) : start(item))}>
-                      <Icon className="glyph" size={35} strokeWidth={1.8} />
-                      <strong>{item.name}</strong>
-                      <span>
-                        {item.shell}
-                        {item.cron && item.active && <Clock3 size={14} />}
-                      </span>
-                      <i>{edit ? <GripVertical size={18} /> : <Play size={15} fill="currentColor" />}</i>
-                    </button>
-                    {edit && (
-                      // Перетаскивание недоступно с клавиатуры, поэтому в
-                      // режиме правки рядом есть кнопки перемещения.
-                      <span className="moveArrows">
-                        <button
-                          aria-label={'Переместить левее: ' + item.name}
-                          disabled={i === 0}
-                          onClick={() => moveItem(i, i - 1)}
-                        >
-                          <ChevronLeft size={16} />
-                        </button>
-                        <button
-                          aria-label={'Переместить правее: ' + item.name}
-                          disabled={i === items.length - 1}
-                          onClick={() => moveItem(i, i + 1)}
-                        >
-                          <ChevronRight size={16} />
-                        </button>
-                      </span>
-                    )}
-                    <button className="dots" aria-label={'Изменить: ' + item.name} onClick={() => setDraft(item)}>
-                      <Ellipsis size={21} />
-                    </button>
-                  </div>
-                )
-              })}
+              {items.map((item, i) => (
+                <Pad
+                  key={item.id}
+                  item={item}
+                  index={i}
+                  count={items.length}
+                  edit={edit}
+                  dragging={drag}
+                  onStart={start}
+                  onEdit={setDraft}
+                  onMove={moveItem}
+                />
+              ))}
               {items.length < 64 && <button className="emptyPad" onClick={add}><Plus size={26} />Добавить кнопку</button>}
             </div>
 
@@ -950,3 +758,4 @@ export default function Deck() {
     </div>
   )
 }
+
