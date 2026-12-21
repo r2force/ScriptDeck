@@ -31,7 +31,7 @@ const deckFixture={
 }
 
 const summaryFixture={
-  runId:'22222222-2222-2222-2222-222222222222',
+  id:'22222222-2222-2222-2222-222222222222',
   buttonId:'11111111-1111-1111-1111-111111111111',
   buttonName:'Бэкап-журнал',
   shell:'PowerShell',

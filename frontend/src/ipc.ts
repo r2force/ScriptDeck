@@ -34,7 +34,10 @@ export type Deck = {
 // Encrypted journal row. By design it carries no command text and no
 // stdout/stderr (AGENTS.md, plan R9).
 export type RunSummary = {
-  runId: string
+  // The wire field is `id`: with `rename_all = "camelCase"` serde maps
+  // `RunSummary.id` to `id`, not to `runId`. The contract test
+  // (ipc.contract.test.ts) compares both sides field by field.
+  id: string
   buttonId: string
   buttonName: string
   shell: string

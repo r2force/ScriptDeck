@@ -139,7 +139,7 @@ function logFromSummary(row: RunSummary, items: Item[]): Log {
       ? 'Ошибка'
       : 'Успешно'
   return {
-    key: row.runId || `${row.buttonId}-${row.startedAt}`,
+    key: row.id || `${row.buttonId}-${row.startedAt}`,
     nativeId: row.buttonId,
     name: row.buttonName,
     icon: item?.icon ?? 0,
