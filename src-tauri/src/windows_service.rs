@@ -156,6 +156,12 @@ pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {
 pub fn elevated_action(should_install: bool, root: &Path) -> Result<(), String> {
     let layout = InstallLayout::program_files()?;
     let source = std::env::current_exe().map_err(|e| e.to_string())?;
+    // The root comes from a command line, and this process runs elevated:
+    // it is only accepted when it is the folder of the running copy.
+    let app_dir = source
+        .parent()
+        .ok_or_else(|| "Не удалось определить папку приложения".to_string())?;
+    service_ops::verify_elevated_root(app_dir, root)?;
     if should_install {
         service_ops::install(&RealTool, root, &source, &layout, Waits::default())
     } else {

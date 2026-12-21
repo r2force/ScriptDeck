@@ -253,10 +253,26 @@ fn read_marker(layout: &InstallLayout) -> Option<PathBuf> {
 
 /// Path comparison that survives canonicalisation differences and the
 /// case-insensitivity of Windows paths.
-fn same_path(a: &Path, b: &Path) -> bool {
+pub fn same_path(a: &Path, b: &Path) -> bool {
     let a = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
     let b = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// The elevated helper must not act on an arbitrary `--root`: it runs with
+/// administrator rights, so accepting any folder would let a process that
+/// can merely show the ScriptDeck UAC prompt grant a service account
+/// access to a directory of its choice (`icacls /T` walks the whole tree).
+/// The requested root has to be the folder the running executable is in.
+pub fn verify_elevated_root(app_dir: &Path, requested: &Path) -> Result<(), String> {
+    if same_path(app_dir, requested) {
+        return Ok(());
+    }
+    Err(format!(
+        "Каталог данных {} не совпадает с каталогом приложения {}; операция отклонена",
+        requested.display(),
+        app_dir.display()
+    ))
 }
 
 fn remove_installed_files(layout: &InstallLayout) -> Result<(), String> {
@@ -428,6 +444,27 @@ pub fn install<T: Tool>(
         let _ = run_tool(tool, "sc.exe", &["delete", SERVICE_NAME]);
         let _ = remove_installed_files(layout);
         return Err(format!("Не удалось настроить перезапуск службы: {error}"));
+    }
+    // An SCM process gets SeImpersonatePrivilege by default — the classic
+    // route to SYSTEM — and every shell the scheduler spawns inherits the
+    // token. The service only needs to read the panel and write history,
+    // so the token is cut down to the minimum. Layered defence: it does
+    // not close the writable-config hole, it limits what follows from it.
+    if let Err(error) = run_tool(
+        tool,
+        "sc.exe",
+        &[
+            "privs",
+            SERVICE_NAME,
+            "SeChangeNotifyPrivilege/SeCreateGlobalPrivilege",
+        ],
+    ) {
+        let _ = run_tool(tool, "sc.exe", &["delete", SERVICE_NAME]);
+        let _ = remove_installed_files(layout);
+        return Err(format!(
+            "Не удалось ограничить привилегии службы: {error}. Установка отменена, \
+             чтобы служба с полным набором привилегий не исполняла пользовательские команды."
+        ));
     }
     if let Err(error) = grant_service_acl(tool, &root) {
         let _ = run_tool(tool, "sc.exe", &["delete", SERVICE_NAME]);
@@ -970,6 +1007,52 @@ mod tests {
         let err = uninstall(&tool, dir.path(), &layout, fast_waits()).unwrap_err();
         assert!(err.contains("неполная"), "{err}");
         assert!(err.contains("Повторите"), "{err}");
+    }
+
+    #[test]
+    fn an_elevated_root_outside_the_application_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("ScriptDeck");
+        fs::create_dir_all(&app).unwrap();
+        let other = dir.path().join("Some Dir");
+        fs::create_dir_all(&other).unwrap();
+        assert!(verify_elevated_root(&app, &app).is_ok());
+        // A trailing separator is the same folder.
+        assert!(verify_elevated_root(&app, &app.join("")).is_ok());
+        let err = verify_elevated_root(&app, &other).unwrap_err();
+        assert!(err.contains("не совпадает"), "{err}");
+        assert!(err.contains("операция отклонена"), "{err}");
+    }
+
+    #[test]
+    fn install_restricts_the_service_token_privileges() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("ScriptDeck.exe");
+        fs::write(&source, b"exe").unwrap();
+        let layout = test_layout(dir.path());
+        let counter = Rc::new(Cell::new(0u32));
+        let counter_for_tool = counter.clone();
+        let tool = FakeTool::new(move |program, args, _| {
+            if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
+                counter_for_tool.set(counter_for_tool.get() + 1);
+                return Ok(sc_query_output(match counter_for_tool.get() {
+                    1 => "missing",
+                    _ => "running",
+                }));
+            }
+            Ok(ok_output())
+        });
+        install(&tool, dir.path(), &source, &layout, fast_waits()).unwrap();
+        let calls = tool.calls();
+        let privs = calls
+            .iter()
+            .find(|call| call.contains("sc.exe privs"))
+            .unwrap_or_else(|| panic!("privileges were not restricted: {calls:?}"));
+        assert!(privs.contains("SeChangeNotifyPrivilege"), "{privs}");
+        assert!(
+            !privs.contains("SeImpersonatePrivilege"),
+            "SeImpersonatePrivilege must not be granted: {privs}"
+        );
     }
 
     #[test]
