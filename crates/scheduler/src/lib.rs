@@ -188,7 +188,10 @@ mod tests {
     #[test]
     fn rejects_blank_expression_from_legacy_data() {
         // Старые панели могли сохранить пустое расписание; это «нет расписания», а не валидный cron.
-        assert!(matches!(CronExpression::parse("   "), Err(CronError::FieldCount)));
+        assert!(matches!(
+            CronExpression::parse("   "),
+            Err(CronError::FieldCount)
+        ));
     }
 
     #[test]
