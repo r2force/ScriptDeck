@@ -70,18 +70,16 @@ impl Tool for RealTool {
     }
 }
 
-/// Asks SCM directly. `ERROR_SERVICE_NOT_FOUND` (1060, the same code
+/// Asks SCM directly. `ERROR_SERVICE_DOES_NOT_EXIST` (1060, the same code
 /// `sc.exe query` reports) means the service is absent — an error
 /// querying is still an error, never `Missing`.
 fn query_state_api() -> Result<service_ops::ServiceState, String> {
     use crate::service_ops::ServiceState;
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::Services::{
-        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusW,
-        SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_STATUS,
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_SERVICE_DOES_NOT_EXIST};
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_MANAGER_CONNECT,
+        SERVICE_QUERY_STATUS, SERVICE_STATUS,
     };
-
-    const ERROR_SERVICE_NOT_FOUND: u32 = 1060;
 
     unsafe {
         let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
@@ -93,22 +91,25 @@ fn query_state_api() -> Result<service_ops::ServiceState, String> {
         if service.is_null() {
             let error = GetLastError();
             CloseServiceHandle(manager);
-            return if error == ERROR_SERVICE_NOT_FOUND {
+            return if error == ERROR_SERVICE_DOES_NOT_EXIST {
                 Ok(ServiceState::Missing)
             } else {
                 Err(format!("OpenServiceW failed: {error}"))
             };
         }
         let mut status: SERVICE_STATUS = std::mem::zeroed();
-        let ok = QueryServiceStatusW(service, &mut status);
+        let ok = QueryServiceStatus(service, &mut status);
         let error = GetLastError();
         CloseServiceHandle(service);
         CloseServiceHandle(manager);
         if ok == 0 {
-            return Err(format!("QueryServiceStatusW failed: {error}"));
+            return Err(format!("QueryServiceStatus failed: {error}"));
         }
         ServiceState::from_sc_code(status.dwCurrentState as u8).ok_or_else(|| {
-            format!("Неизвестный код состояния службы: {}", status.dwCurrentState)
+            format!(
+                "Неизвестный код состояния службы: {}",
+                status.dwCurrentState
+            )
         })
     }
 }

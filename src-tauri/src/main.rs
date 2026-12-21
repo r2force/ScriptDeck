@@ -76,7 +76,10 @@ async fn run_button(
     let root = state.paths.root.clone();
     let button_meta = button.clone();
     let manager = app.state::<Arc<RunManager>>().inner().clone();
-    log_app(&state.paths, &format!("run requested: {}", button_meta.name));
+    log_app(
+        &state.paths,
+        &format!("run requested: {}", button_meta.name),
+    );
     let result = match tauri::async_runtime::spawn_blocking(move || {
         manager.run(&root, &button).map_err(|e| e.to_string())
     })
@@ -84,12 +87,18 @@ async fn run_button(
     {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {
-            log_app(&state.paths, &format!("run failed: {}: {error}", button_meta.name));
+            log_app(
+                &state.paths,
+                &format!("run failed: {}: {error}", button_meta.name),
+            );
             return Err(error);
         }
         Err(error) => {
             let message = format!("Ошибка рабочего потока: {error}");
-            log_app(&state.paths, &format!("run failed: {}: {message}", button_meta.name));
+            log_app(
+                &state.paths,
+                &format!("run failed: {}: {message}", button_meta.name),
+            );
             return Err(message);
         }
     };
@@ -133,7 +142,10 @@ fn service_status() -> windows_service::Status {
 fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     log_app(&state.paths, "service install requested");
     windows_service::request_elevation(&state.paths.root, true).map_err(|error| {
-        log_app(&state.paths, &format!("service install elevation failed: {error}"));
+        log_app(
+            &state.paths,
+            &format!("service install elevation failed: {error}"),
+        );
         error
     })
 }
@@ -142,7 +154,10 @@ fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
 fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     log_app(&state.paths, "service uninstall requested");
     windows_service::request_elevation(&state.paths.root, false).map_err(|error| {
-        log_app(&state.paths, &format!("service uninstall elevation failed: {error}"));
+        log_app(
+            &state.paths,
+            &format!("service uninstall elevation failed: {error}"),
+        );
         error
     })
 }
