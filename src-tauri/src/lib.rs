@@ -93,7 +93,8 @@ mod tests {
             cron: None,
             enabled: true,
         };
-        let summary = crate::failed_summary(&button, "Расписание", "Не удалось открыть рабочую папку");
+        let summary =
+            crate::failed_summary(&button, "Расписание", "Не удалось открыть рабочую папку");
         assert_eq!(summary.button_id, button.id);
         assert_eq!(summary.button_name, "Ночная копия");
         assert_eq!(summary.source, "Расписание");
@@ -101,7 +102,10 @@ mod tests {
         assert!(!summary.timed_out && !summary.cancelled);
         let error = summary.error.unwrap_or_default();
         assert!(error.contains("рабочую папку"), "{error}");
-        assert!(!error.contains("Remove-Item"), "текст команды не должен попадать в журнал: {error}");
+        assert!(
+            !error.contains("Remove-Item"),
+            "текст команды не должен попадать в журнал: {error}"
+        );
     }
 
     /// Tauri executes a command declared as a plain `fn` on the main

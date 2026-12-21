@@ -111,8 +111,20 @@ impl RunManager {
     }
 
     pub fn run(&self, root: &Path, button: &ScriptButton) -> Result<RunOutput, RunError> {
+        self.run_with_cancel(root, button, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Same as [`RunManager::run`] with a cancellation flag owned by the
+    /// caller. The service dispatcher passes its own flag, so a STOP also
+    /// reaches a run that is still starting up (the per-run flag could
+    /// only be cancelled after the run was registered).
+    pub fn run_with_cancel(
+        &self,
+        root: &Path,
+        button: &ScriptButton,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<RunOutput, RunError> {
         let run_id = Uuid::new_v4();
-        let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut active = self
                 .active

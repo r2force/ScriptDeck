@@ -74,9 +74,7 @@ async fn run_button(
     // другой версии панели нельзя: исполнилась бы не та команда, что на экране.
     if let Some(expected) = expected_revision {
         if deck.revision != expected {
-            return Err(
-                "Панель изменилась после последнего сохранения; повторите запуск".to_owned(),
-            );
+            return Err("Панель изменилась после последнего сохранения; повторите запуск".into());
         }
     }
     let button = deck

@@ -411,6 +411,24 @@ pub fn install<T: Tool>(
         let _ = remove_installed_files(layout);
         return Err(error);
     }
+    // A service that dies otherwise stops the schedule silently until the
+    // next reboot: restart it twice, then give up.
+    if let Err(error) = run_tool(
+        tool,
+        "sc.exe",
+        &[
+            "failure",
+            SERVICE_NAME,
+            "reset=",
+            "86400",
+            "actions=",
+            "restart/60000/restart/60000/none/0",
+        ],
+    ) {
+        let _ = run_tool(tool, "sc.exe", &["delete", SERVICE_NAME]);
+        let _ = remove_installed_files(layout);
+        return Err(format!("Не удалось настроить перезапуск службы: {error}"));
+    }
     if let Err(error) = grant_service_acl(tool, &root) {
         let _ = run_tool(tool, "sc.exe", &["delete", SERVICE_NAME]);
         let _ = revoke_service_acl(tool, &root);
@@ -825,6 +843,12 @@ mod tests {
         assert!(calls.iter().any(|call| call.contains("sc.exe create")));
         assert!(calls.iter().any(|call| call.contains("sc.exe start")));
         assert!(calls.iter().any(|call| call.contains("icacls.exe")));
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.contains("sc.exe failure") && call.contains("restart/60000")),
+            "a crash must restart the service: {calls:?}"
+        );
     }
 
     #[test]

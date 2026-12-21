@@ -23,7 +23,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use windows_service::{
     define_windows_service,
@@ -201,17 +201,6 @@ fn service_main(_arguments: Vec<OsString>) {
 }
 
 fn service_entry() -> Result<(), String> {
-    let args: Vec<OsString> = std::env::args_os().collect();
-    let root_arg = args
-        .windows(2)
-        .find(|pair| pair[0] == "--root")
-        .map(|pair| PathBuf::from(&pair[1]))
-        .ok_or("Не передан каталог данных службы")?;
-    let root = deck_core::plain_path(
-        root_arg
-            .canonicalize()
-            .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?,
-    );
     let stopping = Arc::new(AtomicBool::new(false));
     let stop_flag = stopping.clone();
     let status_handle =
@@ -224,18 +213,40 @@ fn service_entry() -> Result<(), String> {
             _ => ServiceControlHandlerResult::NotImplemented,
         })
         .map_err(|e| format!("Не удалось зарегистрировать обработчик SCM: {e}"))?;
-    status_handle
-        .set_service_status(ServiceStatus {
+    // The handler is registered before anything can fail, so SCM always
+    // gets a state. StartPending goes out before the slow preparation,
+    // and an early failure is reported as Stopped with a service-specific
+    // exit code instead of "error 1053" with the reason only in the log.
+    let report = |state: ScmState, checkpoint: u32, hint: Duration, code: ServiceExitCode| {
+        status_handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
-            current_state: ScmState::Running,
+            current_state: state,
             controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: Duration::ZERO,
+            exit_code: code,
+            checkpoint,
+            wait_hint: hint,
             process_id: None,
         })
+    };
+    report(ScmState::StartPending, 1, Duration::from_secs(15), ServiceExitCode::Win32(0))
         .map_err(|e| e.to_string())?;
 
+    let root = match prepare_root() {
+        Ok(root) => root,
+        Err(error) => {
+            write_service_log(&format!("Service startup failed: {error}"));
+            let _ = report(
+                ScmState::Stopped,
+                0,
+                Duration::ZERO,
+                ServiceExitCode::ServiceSpecific(1),
+            );
+            return Err(error);
+        }
+    };
+
+    report(ScmState::Running, 0, Duration::ZERO, ServiceExitCode::Win32(0))
+        .map_err(|e| e.to_string())?;
     write_service_log("Scheduler service started");
     let manager = Arc::new(RunManager::default());
     let mut scheduler = Scheduler::default();
@@ -252,9 +263,22 @@ fn service_entry() -> Result<(), String> {
     };
     let deck_path = root.join("config/deck.json");
     let mut last_deck_error: Option<String> = None;
+    // The panel is re-read only when the file actually changed: parsing
+    // every expression once a second is wasted work. The stamp is
+    // modification time plus size, which catches an atomic replace.
+    let mut cached: Option<(Option<(SystemTime, u64)>, Result<deck_core::Deck, String>)> = None;
 
     while !stopping.load(Ordering::SeqCst) {
-        match load_deck(&deck_path) {
+        let stamp = file_stamp(&deck_path);
+        let current = match &cached {
+            Some((known, result)) if *known == stamp => result.clone(),
+            _ => {
+                let result = load_deck(&deck_path);
+                cached = Some((stamp, result.clone()));
+                result
+            }
+        };
+        match current {
             Ok(deck) => {
                 last_deck_error = None;
                 let now = chrono::Local::now();
@@ -271,7 +295,7 @@ fn service_entry() -> Result<(), String> {
                     .collect();
                 let due = scheduler.poll(&buttons, now);
                 let deck = Arc::new(deck);
-                let report = dispatcher.dispatch(&due, |id, _cancel| {
+                let report = dispatcher.dispatch(&due, |id, cancel| {
                     let deck = deck.clone();
                     let manager = manager.clone();
                     let root = root.clone();
@@ -279,6 +303,7 @@ fn service_entry() -> Result<(), String> {
                     let finished = Arc::new(AtomicBool::new(false));
                     let flag = finished.clone();
                     let handle = thread::spawn(move || {
+                        // `cancel` belongs to the dispatcher and is set on STOP.
                         let Some(button) = deck
                             .buttons
                             .iter()
@@ -288,7 +313,9 @@ fn service_entry() -> Result<(), String> {
                             return;
                         };
                         write_service_log(&format!("Scheduled run: {} ({id})", button.name));
-                        match manager.run(&root, button) {
+                        // The dispatcher owns the cancel flag: a STOP then
+                        // also reaches a run that is still starting.
+                        match manager.run_with_cancel(&root, button, cancel) {
                             Ok(result) => {
                                 write_service_log(&format!(
                                     "Run ended {}: code={:?}, timeout={}, cancelled={}",
@@ -379,10 +406,9 @@ fn service_entry() -> Result<(), String> {
         wait_hint: Duration::from_secs(15),
         process_id: None,
     });
+    // The dispatcher sets the very flag every run observes, so a run that
+    // is still starting is cancelled too; the manager needs no second pass.
     dispatcher.stop();
-    for id in dispatcher.active_ids() {
-        manager.cancel(id);
-    }
     let finished = dispatcher.wait_finished(Duration::from_secs(10));
     status_handle
         .set_service_status(ServiceStatus {
@@ -401,6 +427,31 @@ fn service_entry() -> Result<(), String> {
         "Scheduler service stopped with runs still terminating"
     });
     Ok(())
+}
+
+/// Modification time plus size of the panel file, or `None` when it is
+/// absent. The pair catches an atomic replace, which rotates both.
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((modified, meta.len()))
+}
+
+/// Resolves the data root the service was registered with. Kept separate
+/// so a failure here can be reported to SCM before the loop starts.
+fn prepare_root() -> Result<PathBuf, String> {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let root_arg = args
+        .windows(2)
+        .find(|pair| pair[0] == "--root")
+        .map(|pair| PathBuf::from(&pair[1]))
+        .ok_or("Не передан каталог данных службы")?;
+    let root = deck_core::plain_path(
+        root_arg
+            .canonicalize()
+            .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?,
+    );
+    Ok(root)
 }
 
 /// Writes the journal row of a run that did not produce a result. The
@@ -424,12 +475,17 @@ fn record_failure(
 /// serialize on the lock so lines never interleave.
 fn write_service_log(message: &str) {
     static LOG_LOCK: Mutex<()> = Mutex::new(());
-    let args: Vec<OsString> = std::env::args_os().collect();
-    let root = args
-        .windows(2)
-        .find(|pair| pair[0] == "--root")
-        .map(|pair| PathBuf::from(&pair[1]));
-    let Some(root) = root else { return };
+    // The root never changes for the life of the process: parsing the
+    // command line on every line was pure overhead.
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let root = ROOT.get_or_init(|| {
+        std::env::args_os()
+            .collect::<Vec<OsString>>()
+            .windows(2)
+            .find(|pair| pair[0] == "--root")
+            .map(|pair| PathBuf::from(&pair[1]))
+    });
+    let Some(root) = root.as_deref() else { return };
     let _guard = LOG_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
