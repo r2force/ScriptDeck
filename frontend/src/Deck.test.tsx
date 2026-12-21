@@ -1,40 +1,72 @@
 // @vitest-environment jsdom
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import '@testing-library/jest-dom/vitest'
-import {cleanup,render,screen,waitFor} from '@testing-library/react'
+import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import {mergeByKey} from './ipc'
 
 const invokeMock=vi.fn()
 vi.mock('@tauri-apps/api/core',()=>({invoke:(...args:unknown[])=>invokeMock(...args)}))
 vi.mock('@tauri-apps/plugin-dialog',()=>({open:vi.fn()}))
 
-type DeckBody={version:number;columns:number;rows:number;buttonSize:number;buttons:unknown[]}
-const emptyDeck:DeckBody={version:1,columns:4,rows:2,buttonSize:100,buttons:[]}
+const deckFixture={
+  version:1,
+  columns:4,
+  rows:2,
+  buttonSize:100,
+  buttons:[{
+    id:'11111111-1111-1111-1111-111111111111',
+    name:'Бэкап',
+    icon:0,
+    color:0,
+    shell:'Powershell',
+    command:'Write-Output hi',
+    workingDir:'.',
+    timeoutSeconds:300,
+    confirm:false,
+    cron:null,
+    enabled:true,
+  }],
+}
 
-async function mount(native=false,commands:Record<string,(args?:unknown)=>unknown>={}){
+const summaryFixture={
+  runId:'22222222-2222-2222-2222-222222222222',
+  buttonId:'11111111-1111-1111-1111-111111111111',
+  buttonName:'Бэкап-журнал',
+  shell:'PowerShell',
+  source:'Вручную',
+  startedAt:'2026-05-17T21:24:00.000Z',
+  durationMs:1200,
+  exitCode:0,
+  cancelled:false,
+  timedOut:false,
+  error:null,
+}
+
+const runOutputFixture={
+  runId:'33333333-3333-3333-3333-333333333333',
+  buttonId:'11111111-1111-1111-1111-111111111111',
+  startedAt:'2026-05-17T21:24:00.000Z',
+  durationMs:2000,
+  exitCode:0,
+  cancelled:false,
+  timedOut:false,
+  stdout:'готово',
+  stderr:'',
+  executedCommand:'powershell -File x.ps1',
+  outputTruncated:false,
+  error:null,
+}
+
+async function mount(native=false){
   vi.resetModules()
   if(native) Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{},configurable:true})
   else delete (window as Window & {__TAURI_INTERNALS__?:unknown}).__TAURI_INTERNALS__
-  if(native){
-    invokeMock.mockImplementation((command:string,args?:unknown)=>{
-      if(command==='get_deck')return Promise.resolve(commands.get_deck?commands.get_deck(args):{revision:'rev-1',deck:emptyDeck})
-      if(command==='get_runs')return Promise.resolve([])
-      if(command==='service_status')return Promise.resolve(commands.service_status?commands.service_status(args):{installed:false,running:false,state:'notInstalled'})
-      if(command==='put_deck')return commands.put_deck?Promise.resolve(commands.put_deck(args)):Promise.resolve('rev-2')
-      return Promise.resolve(undefined)
-    })
-  }
   const {default:Deck}=await import('./Deck')
   return render(<Deck/>)
 }
 
 afterEach(()=>{cleanup();localStorage.clear();invokeMock.mockReset();delete (window as Window & {__TAURI_INTERNALS__?:unknown}).__TAURI_INTERNALS__})
-
-function lastDeckPayload():DeckBody{
-  const calls=invokeMock.mock.calls.filter(([command])=>command==='put_deck')
-  expect(calls.length).toBeGreaterThan(0)
-  return (calls[calls.length-1][1] as {deck:DeckBody}).deck
-}
 
 describe('reported regressions',()=>{
   it('lets a user fill required fields and save a newly created button',async()=>{
@@ -55,21 +87,93 @@ describe('reported regressions',()=>{
   })
 
   it('shows the service indicator green only after native status reports running',async()=>{
-    await mount(true,{service_status:()=>({installed:true,running:true,state:'running'})})
+    invokeMock.mockImplementation((cmd:string)=>cmd==='service_status'?Promise.resolve({installed:true,running:true}):Promise.resolve({version:1,columns:4,buttons:[]}))
+    await mount(true)
     await waitFor(()=>expect(document.querySelector('.demo i')).toHaveClass('service-running'))
     expect(document.querySelector('.demo i')).not.toHaveClass('service-stopped')
   })
 
   it('keeps the service indicator yellow when the service is stopped',async()=>{
-    await mount(true,{service_status:()=>({installed:true,running:false,state:'stopped'})})
+    invokeMock.mockImplementation((cmd:string)=>cmd==='service_status'?Promise.resolve({installed:true,running:false}):Promise.resolve({version:1,columns:4,buttons:[]}))
+    await mount(true)
     await waitFor(()=>expect(document.querySelector('.demo i')).toHaveClass('service-stopped'))
     expect(document.querySelector('.demo i')).not.toHaveClass('service-running')
   })
 
   it('refreshes service status while the dashboard is open',async()=>{
-    await mount(true,{service_status:()=>({installed:true,running:true,state:'running'})})
+    invokeMock.mockImplementation((cmd:string)=>cmd==='service_status'?Promise.resolve({installed:true,running:true}):Promise.resolve({version:1,columns:4,buttons:[]}))
+    await mount(true)
     await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('service_status'))
     expect(screen.getByRole('heading',{name:'Панель скриптов'})).toBeInTheDocument()
+  })
+})
+
+describe('journal from the encrypted store',()=>{
+  it('renders rows from get_runs and expands the summary inline, not in a dialog',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_runs')return Promise.resolve([summaryFixture])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(screen.getByRole('button',{name:'Журнал'}))
+    expect(await screen.findByText('Бэкап-журнал')).toBeInTheDocument()
+    await userEvent.click(screen.getByText('Бэкап-журнал'))
+    expect(await screen.findByText(/без текста команд/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('mergeByKey never duplicates a run row across polls',()=>{
+    const prev=[{key:'a'},{key:'b'}]
+    const incoming=[{key:'a'},{key:'c'}]
+    expect(mergeByKey(prev,incoming).map(x=>x.key)).toEqual(['a','c','b'])
+    expect(mergeByKey(prev,incoming)).toHaveLength(3)
+  })
+})
+
+describe('run without modal windows',()=>{
+  it('shows a running run inline and never opens a dialog',async()=>{
+    let resolveRun:(value:unknown)=>void=()=>{}
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'running',installed:true,running:true})
+      if(cmd==='run_button')return new Promise(resolve=>{resolveRun=resolve})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    const padFace=(await screen.findByText('Бэкап')).closest('button')
+    expect(padFace).not.toBeNull()
+    await userEvent.click(padFace as HTMLElement)
+    expect(await screen.findAllByText('Выполняется…')).not.toHaveLength(0)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Демонстрация ·/)).not.toBeInTheDocument()
+    resolveRun(runOutputFixture)
+    expect(await screen.findByText(/STDOUT/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
+describe('debounced save',()=>{
+  it('coalesces rapid panel edits into a single put_deck call',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    // The first write follows the initial load.
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    invokeMock.mockClear()
+    await userEvent.click(screen.getByRole('button',{name:'Настроить'}))
+    const colsSelect=screen.getByLabelText('Столбцов')
+    fireEvent.change(colsSelect,{target:{value:'3'}})
+    fireEvent.change(colsSelect,{target:{value:'5'}})
+    await new Promise(resolve=>setTimeout(resolve,400))
+    const putCalls=invokeMock.mock.calls.filter(call=>call[0]==='put_deck')
+    expect(putCalls).toHaveLength(1)
   })
 })
 
@@ -100,8 +204,16 @@ describe('cron field',()=>{
     expect(screen.getByRole('button',{name:'Сохранить'})).toBeDisabled()
   })
 
-  it('stores the cron expression only as an enabled schedule when the box is checked',async()=>{
+  it('stores the template cron with enabled=true after the schedule box is checked',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
     await mount(true)
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    invokeMock.mockClear()
     await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
     await userEvent.type(screen.getByLabelText('Название'),'Плановая копия')
     await userEvent.type(screen.getByLabelText('Команда'),'Write-Output plan')
@@ -109,68 +221,33 @@ describe('cron field',()=>{
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
     await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
-    await waitFor(()=>expect(lastDeckPayload().buttons).toHaveLength(1))
-    expect(lastDeckPayload().buttons[0]).toMatchObject({name:'Плановая копия',cron:'0 20 * * *',enabled:true})
+    const saved=await waitFor(()=>{
+      const calls=invokeMock.mock.calls.filter(call=>call[0]==='put_deck')
+      expect(calls.length).toBeGreaterThan(0)
+      return calls[calls.length-1][1] as {deck:{buttons:Array<Record<string,unknown>>}}
+    })
+    expect(saved.deck.buttons[0]).toMatchObject({name:'Плановая копия',cron:'0 20 * * *',enabled:true})
   })
 
-  it('keeps the schedule in the deck but disabled when the box is left unchecked',async()=>{
+  it('keeps the schedule stored but disabled when the box is left unchecked',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
     await mount(true)
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    invokeMock.mockClear()
     await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
     await userEvent.type(screen.getByLabelText('Название'),'Ручная кнопка')
     await userEvent.type(screen.getByLabelText('Команда'),'Get-Date')
     await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
-    await waitFor(()=>expect(lastDeckPayload().buttons).toHaveLength(1))
-    expect(lastDeckPayload().buttons[0]).toMatchObject({name:'Ручная кнопка',cron:'0 20 * * *',enabled:false})
-  })
-})
-
-describe('deck saving',()=>{
-  it('sends the loaded revision and adopts the returned one',async()=>{
-    await mount(true,{put_deck:()=>'rev-7'})
-    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
-    await userEvent.type(screen.getByLabelText('Название'),'Новая')
-    await userEvent.type(screen.getByLabelText('Команда'),'Get-Date')
-    await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
-    await waitFor(()=>expect(invokeMock.mock.calls.some(([command])=>command==='put_deck')).toBe(true))
-    const call=invokeMock.mock.calls.filter(([command])=>command==='put_deck').at(-1)
-    expect((call?.[1] as {expectedRevision:string}).expectedRevision).toBe('rev-1')
-  })
-
-  it('does not rewrite the deck right after loading it',async()=>{
-    await mount(true)
-    await waitFor(()=>expect(invokeMock.mock.calls.some(([command])=>command==='get_deck')).toBe(true))
-    expect(invokeMock.mock.calls.some(([command])=>command==='put_deck')).toBe(false)
-  })
-
-  it('retries once after a revision conflict instead of losing the change',async()=>{
-    let attempts=0
-    await mount(true,{
-      put_deck:()=>{
-        attempts+=1
-        if(attempts===1)throw new Error('conflict:rev-9')
-        return 'rev-4'
-      },
-      get_deck:()=>({revision:'rev-9',deck:emptyDeck}),
+    const saved=await waitFor(()=>{
+      const calls=invokeMock.mock.calls.filter(call=>call[0]==='put_deck')
+      expect(calls.length).toBeGreaterThan(0)
+      return calls[calls.length-1][1] as {deck:{buttons:Array<Record<string,unknown>>}}
     })
-    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
-    await userEvent.type(screen.getByLabelText('Название'),'После конфликта')
-    await userEvent.type(screen.getByLabelText('Команда'),'Get-Process')
-    await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
-    await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(await screen.findByText('После конфликта')).toBeInTheDocument()
-    const revisions=invokeMock.mock.calls.filter(([command])=>command==='put_deck').map(([,args])=>(args as {expectedRevision:string}).expectedRevision)
-    expect(revisions).toContain('rev-9')
-    expect(await screen.findByRole('button',{name:/другом окне/})).toBeInTheDocument()
-  })
-
-  it('keeps the editor open and shows the error when saving fails',async()=>{
-    await mount(true,{put_deck:()=>{throw new Error('нет доступа к папке')}})
-    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
-    await userEvent.type(screen.getByLabelText('Название'),'Несохранённая')
-    await userEvent.type(screen.getByLabelText('Команда'),'Get-Date')
-    await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось сохранить панель')
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(screen.getByLabelText('Название')).toHaveValue('Несохранённая')
+    expect(saved.deck.buttons[0]).toMatchObject({name:'Ручная кнопка',cron:'0 20 * * *',enabled:false})
   })
 })

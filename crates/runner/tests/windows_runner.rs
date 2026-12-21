@@ -1,15 +1,32 @@
 #![cfg(windows)]
 use deck_core::{ScriptButton, Shell};
 use deck_runner::RunManager;
-use std::{fs, sync::Arc, thread, time::{Duration, Instant}};
+use std::{
+    fs,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 fn fixture(command: &str, timeout_seconds: u32) -> (tempfile::TempDir, ScriptButton) {
     let root = tempfile::tempdir().unwrap();
-    for dir in ["tmp", "config", "data", "images", "scripts", "log"] { fs::create_dir_all(root.path().join(dir)).unwrap(); }
-    let button = ScriptButton { id: Uuid::new_v4(), name: "Windows test".into(), icon: 0, color: 0,
-        shell: Shell::Powershell, command: command.into(), working_dir: ".".into(), timeout_seconds,
-        confirm: false, cron: None, enabled: true };
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    let button = ScriptButton {
+        id: Uuid::new_v4(),
+        name: "Windows test".into(),
+        icon: 0,
+        color: 0,
+        shell: Shell::Powershell,
+        command: command.into(),
+        working_dir: ".".into(),
+        timeout_seconds,
+        confirm: false,
+        cron: None,
+        enabled: true,
+    };
     (root, button)
 }
 
@@ -18,7 +35,11 @@ fn executes_powershell_and_captures_cyrillic_output() {
     let (root, button) = fixture("Write-Output 'Привет ScriptDeck'", 10);
     let result = RunManager::default().run(root.path(), &button).unwrap();
     assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
-    assert!(result.stdout.contains("Привет ScriptDeck"), "stdout: {}", result.stdout);
+    assert!(
+        result.stdout.contains("Привет ScriptDeck"),
+        "stdout: {}",
+        result.stdout
+    );
     assert!(!result.timed_out && !result.cancelled);
 }
 
@@ -40,11 +61,92 @@ fn cancellation_is_observed_and_duplicate_run_is_rejected() {
     let id = button.id;
     let handle = thread::spawn(move || worker.run(&root_path, &button).unwrap());
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !manager.is_running(id) && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
+    while !manager.is_running(id) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
     assert!(manager.is_running(id));
     let mut duplicate = fixture("Write-Output 'duplicate'", 5).1;
     duplicate.id = id;
-    assert_eq!(manager.run(root.path(), &duplicate).unwrap_err().to_string(), "Кнопка уже выполняется");
+    assert_eq!(
+        manager
+            .run(root.path(), &duplicate)
+            .unwrap_err()
+            .to_string(),
+        "Кнопка уже выполняется"
+    );
     assert!(manager.cancel(id));
     assert!(handle.join().unwrap().cancelled);
+}
+
+// R4: the direct parent exits immediately while a descendant keeps the
+// output pipe open for several seconds. The run must return within the
+// timeout plus the documented read grace (the pipe would otherwise wait
+// for the descendant), and the Job Object must have terminated the
+// descendant, so its delayed side effect never happens.
+#[test]
+fn descendant_holding_the_pipe_cannot_outlive_the_run() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    let command = "start \"\" /b cmd /c \"ping -n 5 127.0.0.1 >nul & echo leaked> leaked.txt\"";
+    let button = ScriptButton {
+        id: Uuid::new_v4(),
+        name: "Pipe holder".into(),
+        icon: 0,
+        color: 0,
+        shell: Shell::Cmd,
+        command: command.into(),
+        working_dir: ".".into(),
+        timeout_seconds: 10,
+        confirm: false,
+        cron: None,
+        enabled: true,
+    };
+    let started = Instant::now();
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(!result.timed_out && !result.cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "run must finish within timeout plus read grace, took {:?}",
+        started.elapsed()
+    );
+    // The descendant would write this file ~4s after the parent exited.
+    thread::sleep(Duration::from_secs(5));
+    assert!(
+        !root.path().join("leaked.txt").exists(),
+        "the job object must terminate descendants that outlive the parent"
+    );
+}
+
+// cmd.exe receives the script path through a raw /c tail; verify the
+// quoting survives a portable root whose path contains spaces.
+#[test]
+fn cmd_shell_runs_from_a_path_with_spaces() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("app with space");
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let button = ScriptButton {
+        id: Uuid::new_v4(),
+        name: "Spaced cmd".into(),
+        icon: 0,
+        color: 0,
+        shell: Shell::Cmd,
+        command: "echo spaced-ok".into(),
+        working_dir: ".".into(),
+        timeout_seconds: 10,
+        confirm: false,
+        cron: None,
+        enabled: true,
+    };
+    let result = RunManager::default().run(&root, &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(
+        result.stdout.contains("spaced-ok"),
+        "stdout: {}",
+        result.stdout
+    );
 }

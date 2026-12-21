@@ -7,6 +7,70 @@ on:
 permissions:
   contents: read
 jobs:
+  # Formatting runs as its own check: rustfmt diffs travel as
+  # annotations, and a separate job keeps that budget independent from
+  # the build job (GitHub caps annotations per check run).
+  format:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check Rust formatting
+        shell: pwsh
+        run: |
+          # Per-step annotation budget is 10: the first chunk group is
+          # emitted here, the rest in the next step.
+          $ErrorActionPreference = 'Continue'
+          cargo fmt --all *> fmt-run.log
+          $fmtExit = $LASTEXITCODE
+          git diff --output=fmt.patch -- '*.rs'
+          $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
+          if ($fmtExit -ne 0) {
+            Copy-Item fmt-run.log fmt-fail.log
+            "FMT_FAIL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          if ($patch -and $patch.Length -gt 0) {
+            "FMT_PATCH=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
+            $chunk = 4000
+            $total = [int][Math]::Ceiling($b64.Length / $chunk)
+            for ($i = 1; $i -le [Math]::Min(10, $total); $i++) {
+              $start = ($i - 1) * $chunk
+              $len = [Math]::Min($chunk, $b64.Length - $start)
+              Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
+            }
+          }
+          exit 0
+      - name: Emit fmt chunks 11-20
+        if: env.FMT_PATCH == '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'fmt.patch')))
+          $chunk = 4000
+          $total = [int][Math]::Ceiling($b64.Length / $chunk)
+          for ($i = 11; $i -le [Math]::Min(20, $total); $i++) {
+            $start = ($i - 1) * $chunk
+            $len = [Math]::Min($chunk, $b64.Length - $start)
+            Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
+          }
+      - name: Enforce formatting
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if ($env:FMT_FAIL -eq '1') {
+            $tail = (Get-Content fmt-fail.log -Tail 40) -join ' | '
+            Write-Host "::error title=cargo fmt failed::$tail"
+            exit 1
+          }
+          if ($env:FMT_PATCH -eq '1') {
+            Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
+            exit 1
+          }
+          Write-Host 'Rust sources are rustfmt-clean.'
+
   checks:
     runs-on: windows-2025
     env:
@@ -18,18 +82,14 @@ jobs:
           components: rustfmt, clippy
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.22.2
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Format Rust sources
-        run: cargo fmt --all
-      - name: Generate dependency lockfile
-        run: cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2
       - name: Rust tests
         shell: pwsh
         run: |
-          cargo test -p deck-core -p deck-runner -p deck-scheduler --locked *> cargo-test.log
+          cargo test -p deck-core -p deck-runner -p deck-scheduler -p deck-history --locked *> cargo-test.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Get-Content cargo-test.log -Tail 120 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -44,7 +104,20 @@ jobs:
           }
           Get-Content cargo-test.log -Tail 25
       - name: Windows service regression tests
-        run: cargo test -p scriptdeck --lib --locked
+        shell: pwsh
+        run: |
+          cargo test -p scriptdeck --lib --locked *> cargo-service.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $focused = Select-String -Path cargo-service.log -Pattern '(?i)(error\[|error:|FAILED|panicked|assertion|left:|right:|--> )' | Select-Object -Last 40
+            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
+            if ($focusedMessage) { Write-Host "::error title=Service test findings::$focusedMessage" }
+            $tail = (Get-Content cargo-service.log -Tail 60) -join ' | '
+            if ($tail.Length -gt 5000) { $tail = $tail.Substring($tail.Length - 5000) }
+            Write-Host "::error title=Service test log tail::$tail"
+            exit $code
+          }
+          Get-Content cargo-service.log -Tail 15
       - name: Upload Rust test diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,10 +131,32 @@ jobs:
         run: npm ci
       - name: Frontend regression tests
         working-directory: frontend
-        run: npm test
+        shell: pwsh
+        run: |
+          npm test *> npm-test.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $details = Get-Content npm-test.log -Tail 80
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Frontend test log tail::$message"
+            exit $code
+          }
+          Get-Content npm-test.log -Tail 15
       - name: Frontend typecheck and build
         working-directory: frontend
-        run: npm run build
+        shell: pwsh
+        run: |
+          npm run build *> npm-build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $details = Get-Content npm-build.log -Tail 60
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Frontend build log tail::$message"
+            exit $code
+          }
+          Get-Content npm-build.log -Tail 10
       - name: Tauri application compile check
         shell: pwsh
         env:
@@ -78,23 +173,39 @@ jobs:
           }
           Get-Content cargo-app.log -Tail 25
       - name: Build release executable with Tauri
-        run: npm exec --prefix frontend -- tauri build --no-bundle
+        shell: pwsh
+        run: |
+          npm exec --prefix frontend -- tauri build --no-bundle *> tauri-build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $details = Get-Content tauri-build.log -Tail 80
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            Write-Host "::error title=Tauri build log tail::$message"
+            exit $code
+          }
+          Get-Content tauri-build.log -Tail 10
       - name: Windows launch smoke test
         shell: pwsh
         run: |
-          $exe = Join-Path $env:GITHUB_WORKSPACE 'target/release/ScriptDeck.exe'
-          if (-not (Test-Path $exe)) { throw "Release executable not found: $exe" }
-          $process = Start-Process -FilePath $exe -PassThru
           try {
-            Start-Sleep -Seconds 8
-            $process.Refresh()
-            if ($process.HasExited) { throw "ScriptDeck exited during startup with code $($process.ExitCode)" }
-            foreach ($dir in @('config','data','images','scripts','log','tmp')) {
-              if (-not (Test-Path (Join-Path (Split-Path $exe) $dir))) { throw "Portable data directory missing: $dir" }
+            $exe = Join-Path $env:GITHUB_WORKSPACE 'target/release/ScriptDeck.exe'
+            if (-not (Test-Path $exe)) { throw "Release executable not found: $exe" }
+            $process = Start-Process -FilePath $exe -PassThru
+            try {
+              Start-Sleep -Seconds 8
+              $process.Refresh()
+              if ($process.HasExited) { throw "ScriptDeck exited during startup with code $($process.ExitCode)" }
+              foreach ($dir in @('config','data','images','scripts','log','tmp')) {
+                if (-not (Test-Path (Join-Path (Split-Path $exe) $dir))) { throw "Portable data directory missing: $dir" }
+              }
+              Write-Host 'ScriptDeck.exe remained alive after launch and initialized portable folders.'
+            } finally {
+              if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
             }
-            Write-Host 'ScriptDeck.exe remained alive after launch and initialized portable folders.'
-          } finally {
-            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          } catch {
+            Write-Host "::error title=Smoke test::$($_.Exception.Message)"
+            exit 1
           }
       - name: Stage tested application artifact
         shell: pwsh
@@ -111,12 +222,15 @@ jobs:
       - name: Rust lint
         shell: pwsh
         run: |
-          cargo clippy -p deck-core -p deck-runner -p deck-scheduler --all-targets --locked -- -D warnings *> cargo-clippy.log
+          cargo clippy --workspace --all-targets --locked -- -D warnings *> cargo-clippy.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $details = Get-Content cargo-clippy.log -Tail 80
             $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
             if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            $focused = Select-String -Path cargo-clippy.log -Pattern '(?i)(error|warning):' | Select-Object -Last 30
+            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
+            if ($focusedMessage) { Write-Host "::error title=Clippy findings::$focusedMessage" }
             Write-Host "::error title=Clippy log tail::$message"
             exit $code
           }
@@ -128,10 +242,3 @@ jobs:
           path: staging/ScriptDeck/*
           if-no-files-found: error
           retention-days: 30
-      - name: Upload lockfile
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lock-${{ github.sha }}
-          path: Cargo.lock
-          if-no-files-found: warn
