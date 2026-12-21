@@ -176,3 +176,78 @@ describe('debounced save',()=>{
     expect(putCalls).toHaveLength(1)
   })
 })
+
+describe('cron field',()=>{
+  it('prefills the template and keeps spaces while typing',async()=>{
+    await mount()
+    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
+    const field=screen.getByLabelText(/Расписание \(cron\)/)
+    expect(field).toHaveValue('0 20 * * *')
+    await userEvent.clear(field)
+    await userEvent.type(field,'0 20 * * *')
+    expect(field).toHaveValue('0 20 * * *')
+    expect(field).toHaveClass('valid')
+    expect(screen.getByRole('status')).toHaveTextContent('Выражение корректно')
+  })
+
+  it('highlights an invalid expression red and blocks saving',async()=>{
+    await mount()
+    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
+    await userEvent.type(screen.getByLabelText('Название'),'Плохое расписание')
+    await userEvent.type(screen.getByLabelText('Команда'),'Get-Date')
+    const field=screen.getByLabelText(/Расписание \(cron\)/)
+    await userEvent.clear(field)
+    await userEvent.type(field,'0 99 * * *')
+    expect(field).toHaveClass('invalid')
+    expect(field).toHaveAttribute('aria-invalid','true')
+    expect(screen.getByRole('status')).toHaveTextContent('час')
+    expect(screen.getByRole('button',{name:'Сохранить'})).toBeDisabled()
+  })
+
+  it('stores the template cron with enabled=true after the schedule box is checked',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    invokeMock.mockClear()
+    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
+    await userEvent.type(screen.getByLabelText('Название'),'Плановая копия')
+    await userEvent.type(screen.getByLabelText('Команда'),'Write-Output plan')
+    const toggle=screen.getByLabelText('Включено в планировщик')
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
+    const saved=await waitFor(()=>{
+      const calls=invokeMock.mock.calls.filter(call=>call[0]==='put_deck')
+      expect(calls.length).toBeGreaterThan(0)
+      return calls[calls.length-1][1] as {deck:{buttons:Array<Record<string,unknown>>}}
+    })
+    expect(saved.deck.buttons[0]).toMatchObject({name:'Плановая копия',cron:'0 20 * * *',enabled:true})
+  })
+
+  it('keeps the schedule stored but disabled when the box is left unchecked',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_runs')return Promise.resolve([])
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    invokeMock.mockClear()
+    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
+    await userEvent.type(screen.getByLabelText('Название'),'Ручная кнопка')
+    await userEvent.type(screen.getByLabelText('Команда'),'Get-Date')
+    await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
+    const saved=await waitFor(()=>{
+      const calls=invokeMock.mock.calls.filter(call=>call[0]==='put_deck')
+      expect(calls.length).toBeGreaterThan(0)
+      return calls[calls.length-1][1] as {deck:{buttons:Array<Record<string,unknown>>}}
+    })
+    expect(saved.deck.buttons[0]).toMatchObject({name:'Ручная кнопка',cron:'0 20 * * *',enabled:false})
+  })
+})

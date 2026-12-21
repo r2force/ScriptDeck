@@ -70,9 +70,8 @@ async fn run_button(
         .into_iter()
         .find(|b| b.id == button_id)
         .ok_or_else(|| "Кнопка не найдена в сохранённой панели".to_owned())?;
-    if !button.enabled {
-        return Err("Кнопка выключена".into());
-    }
+    // `enabled` управляет только планировщиком (черновик расписания), поэтому
+    // приостановленное расписание не блокирует ручной запуск из панели.
     let root = state.paths.root.clone();
     let button_meta = button.clone();
     let manager = app.state::<Arc<RunManager>>().inner().clone();

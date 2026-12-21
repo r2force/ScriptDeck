@@ -8,6 +8,8 @@ import {
 import './deck.css'
 import { open } from '@tauri-apps/plugin-dialog'
 import exampleButtons from './button-examples.json'
+import CronField from './CronField'
+import { CRON_TEMPLATE, checkCron } from './cron'
 import {
   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
@@ -36,6 +38,12 @@ type Item = {
 }
 
 const initial: Item[] = exampleButtons.map((button, id) => ({ ...button, id, shell: button.shell as Shell }))
+
+function cronSummary(item: Item) {
+  if (!item.cron) return 'без расписания'
+  if (!checkCron(item.cron).ok) return 'ошибка в выражении'
+  return item.active ? 'включено в планировщик' : 'выключено'
+}
 
 // Journal row as the UI shows it; `summaryOnly` marks rows that come
 // from the encrypted store (no command text, no output by design).
@@ -288,7 +296,7 @@ export default function Deck() {
   useEffect(() => {
     if (page !== 1 || !nativeApp) return
     let alive = true
-    Promise.all(items.filter(i => i.cron).map(async item => {
+    Promise.all(items.filter(i => i.cron && i.active).map(async item => {
       try {
         return [item.id, await previewCron(item.cron, 5)] as const
       } catch {
@@ -317,7 +325,8 @@ export default function Deck() {
       icon: 7,
       command: '',
       name: '',
-      cron: '',
+      cron: CRON_TEMPLATE,
+      active: false,
     })
   }
 
@@ -438,6 +447,8 @@ export default function Deck() {
 
   const matches = journal.filter(l => filter === 'Все' || filter === l.result)
   const newItem = !items.some(i => i.id === draft?.id)
+  // Пустое поле — «без расписания»; непустое должно разбираться.
+  const cronReady = !draft || !draft.cron.trim() || checkCron(draft.cron).ok
   const serviceLabel = service.state
     ? serviceLabels[service.state] ?? service.state
     : service.running ? 'работает' : service.installed ? 'остановлена' : 'не установлена'
@@ -559,8 +570,8 @@ export default function Deck() {
               <div className="pref" key={item.id}>
                 <button onClick={() => setDraft(item)}>
                   {item.name}
-                  <span>{item.cron || 'Задать расписание'}</span>
-                  {(previews[item.id] || []).map(date => <small key={date}>{new Date(date).toLocaleString('ru-RU')}</small>)}
+                  <span>{item.cron ? `${item.cron} · ${cronSummary(item)}` : 'Задать расписание'}</span>
+                  {item.active && (previews[item.id] || []).map(date => <small key={date}>{new Date(date).toLocaleString('ru-RU')}</small>)}
                 </button>
                 {item.cron && (
                   <button className="control" onClick={() => update({ ...item, active: !item.active })}>
@@ -674,7 +685,7 @@ export default function Deck() {
               className="control"
               onClick={() => {
                 if (confirm('Восстановить примеры и удалить изменения?')) {
-                  setItems(initial)
+                  setItems(initial.map(item => ({ ...item, nativeId: nativeApp ? crypto.randomUUID() : undefined, active: false })))
                   setJournal(demoJournal)
                   setLastRun(null)
                   columns(4)
@@ -744,21 +755,13 @@ export default function Deck() {
                   <input value={draft.dir} onChange={e => setDraft({ ...draft, dir: e.target.value })} />
                   {nativeApp && <button type="button" className="control" onClick={browseDir}>Обзор…</button>}
                 </label>
-                <label>
-                  Расписание (cron)
-                  <input
-                    placeholder="Например: 0 20 * * *"
-                    title="Пять полей: минута час день месяц день недели."
-                    pattern="\S+(\s+\S+){4}"
-                    value={draft.cron}
-                    onChange={e => setDraft({ ...draft, cron: e.target.value, active: true })}
-                  />
-                  <small className="cronHelp">
-                    5 полей: минута, час, день месяца, месяц, день недели. Например{' '}
-                    <code>0 20 * * *</code> — ежедневно в 20:00. Для выполнения требуется служба
-                    планировщика.
-                  </small>
-                </label>
+                <CronField
+                  key={draft.id}
+                  initial={draft.cron}
+                  enabled={draft.active}
+                  onChange={value => setDraft(current => (current ? { ...current, cron: value } : current))}
+                  onToggle={enabled => setDraft(current => (current ? { ...current, active: enabled } : current))}
+                />
               </div>
               <label className="ask">
                 <input type="checkbox" checked={draft.ask} onChange={e => setDraft({ ...draft, ask: e.target.checked })} />
@@ -781,7 +784,7 @@ export default function Deck() {
                   </button>
                 )}
                 <button type="button" className="control" onClick={close}>Отмена</button>
-                <button className="control gold" type="submit">Сохранить</button>
+                <button className="control gold" type="submit" disabled={!cronReady}>Сохранить</button>
               </div>
             </form>
           </div>
