@@ -9,7 +9,7 @@
 
 pub use crate::service_ops::Status;
 use crate::service_ops::{self, InstallLayout, Tool, ToolOutput, Waits, SERVICE_NAME};
-use deck_core::load_deck;
+use deck_core::{load_deck, ScriptButton};
 use deck_runner::RunManager;
 use deck_scheduler::dispatch::{Dispatcher, StartedRun};
 use deck_scheduler::ScheduledButton;
@@ -23,7 +23,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use windows_service::{
     define_windows_service,
@@ -156,6 +156,12 @@ pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {
 pub fn elevated_action(should_install: bool, root: &Path) -> Result<(), String> {
     let layout = InstallLayout::program_files()?;
     let source = std::env::current_exe().map_err(|e| e.to_string())?;
+    // The root comes from a command line, and this process runs elevated:
+    // it is only accepted when it is the folder of the running copy.
+    let app_dir = source
+        .parent()
+        .ok_or_else(|| "Не удалось определить папку приложения".to_string())?;
+    service_ops::verify_elevated_root(app_dir, root)?;
     if should_install {
         service_ops::install(&RealTool, root, &source, &layout, Waits::default())
     } else {
@@ -201,15 +207,6 @@ fn service_main(_arguments: Vec<OsString>) {
 }
 
 fn service_entry() -> Result<(), String> {
-    let args: Vec<OsString> = std::env::args_os().collect();
-    let root_arg = args
-        .windows(2)
-        .find(|pair| pair[0] == "--root")
-        .map(|pair| PathBuf::from(&pair[1]))
-        .ok_or("Не передан каталог данных службы")?;
-    let root = root_arg
-        .canonicalize()
-        .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?;
     let stopping = Arc::new(AtomicBool::new(false));
     let stop_flag = stopping.clone();
     let status_handle =
@@ -222,18 +219,50 @@ fn service_entry() -> Result<(), String> {
             _ => ServiceControlHandlerResult::NotImplemented,
         })
         .map_err(|e| format!("Не удалось зарегистрировать обработчик SCM: {e}"))?;
-    status_handle
-        .set_service_status(ServiceStatus {
+    // The handler is registered before anything can fail, so SCM always
+    // gets a state. StartPending goes out before the slow preparation,
+    // and an early failure is reported as Stopped with a service-specific
+    // exit code instead of "error 1053" with the reason only in the log.
+    let report = |state: ScmState, checkpoint: u32, hint: Duration, code: ServiceExitCode| {
+        status_handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
-            current_state: ScmState::Running,
+            current_state: state,
             controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: Duration::ZERO,
+            exit_code: code,
+            checkpoint,
+            wait_hint: hint,
             process_id: None,
         })
-        .map_err(|e| e.to_string())?;
+    };
+    report(
+        ScmState::StartPending,
+        1,
+        Duration::from_secs(15),
+        ServiceExitCode::Win32(0),
+    )
+    .map_err(|e| e.to_string())?;
 
+    let root = match prepare_root() {
+        Ok(root) => root,
+        Err(error) => {
+            write_service_log(&format!("Service startup failed: {error}"));
+            let _ = report(
+                ScmState::Stopped,
+                0,
+                Duration::ZERO,
+                ServiceExitCode::ServiceSpecific(1),
+            );
+            return Err(error);
+        }
+    };
+
+    report(
+        ScmState::Running,
+        0,
+        Duration::ZERO,
+        ServiceExitCode::Win32(0),
+    )
+    .map_err(|e| e.to_string())?;
     write_service_log("Scheduler service started");
     let manager = Arc::new(RunManager::default());
     let mut scheduler = Scheduler::default();
@@ -250,9 +279,22 @@ fn service_entry() -> Result<(), String> {
     };
     let deck_path = root.join("config/deck.json");
     let mut last_deck_error: Option<String> = None;
+    // The panel is re-read only when the file actually changed: parsing
+    // every expression once a second is wasted work. The stamp is
+    // modification time plus size, which catches an atomic replace.
+    let mut cached: Option<PanelCache> = None;
 
     while !stopping.load(Ordering::SeqCst) {
-        match load_deck(&deck_path) {
+        let stamp = file_stamp(&deck_path);
+        let current = match &cached {
+            Some((known, result)) if *known == stamp => result.clone(),
+            _ => {
+                let result = load_deck(&deck_path);
+                cached = Some((stamp, result.clone()));
+                result
+            }
+        };
+        match current {
             Ok(deck) => {
                 last_deck_error = None;
                 let now = chrono::Local::now();
@@ -269,7 +311,7 @@ fn service_entry() -> Result<(), String> {
                     .collect();
                 let due = scheduler.poll(&buttons, now);
                 let deck = Arc::new(deck);
-                let report = dispatcher.dispatch(&due, |id, _cancel| {
+                let report = dispatcher.dispatch(&due, |id, cancel| {
                     let deck = deck.clone();
                     let manager = manager.clone();
                     let root = root.clone();
@@ -277,6 +319,7 @@ fn service_entry() -> Result<(), String> {
                     let finished = Arc::new(AtomicBool::new(false));
                     let flag = finished.clone();
                     let handle = thread::spawn(move || {
+                        // `cancel` belongs to the dispatcher and is set on STOP.
                         let Some(button) = deck
                             .buttons
                             .iter()
@@ -286,7 +329,9 @@ fn service_entry() -> Result<(), String> {
                             return;
                         };
                         write_service_log(&format!("Scheduled run: {} ({id})", button.name));
-                        match manager.run(&root, button) {
+                        // The dispatcher owns the cancel flag: a STOP then
+                        // also reaches a run that is still starting.
+                        match manager.run_with_cancel(&root, button, cancel) {
                             Ok(result) => {
                                 write_service_log(&format!(
                                     "Run ended {}: code={:?}, timeout={}, cancelled={}",
@@ -310,7 +355,8 @@ fn service_entry() -> Result<(), String> {
                                 }
                             }
                             Err(error) => {
-                                write_service_log(&format!("Run failed {}: {error}", button.name))
+                                write_service_log(&format!("Run failed {}: {error}", button.name));
+                                record_failure(&history, button, "Расписание", &error.to_string());
                             }
                         }
                         flag.store(true, Ordering::SeqCst);
@@ -322,6 +368,18 @@ fn service_entry() -> Result<(), String> {
                         "Skipped {} due run(s): button already running",
                         report.busy.len()
                     ));
+                    // A skipped occurrence is a run that did not happen; the
+                    // journal is the only place where it can be noticed.
+                    for id in &report.busy {
+                        if let Some(button) = deck.buttons.iter().find(|button| button.id == *id) {
+                            record_failure(
+                                &history,
+                                button,
+                                "Расписание",
+                                "Пропущено: кнопка уже выполняется",
+                            );
+                        }
+                    }
                 }
                 if !report.overflow.is_empty() {
                     write_service_log(&format!(
@@ -364,10 +422,9 @@ fn service_entry() -> Result<(), String> {
         wait_hint: Duration::from_secs(15),
         process_id: None,
     });
+    // The dispatcher sets the very flag every run observes, so a run that
+    // is still starting is cancelled too; the manager needs no second pass.
     dispatcher.stop();
-    for id in dispatcher.active_ids() {
-        manager.cancel(id);
-    }
     let finished = dispatcher.wait_finished(Duration::from_secs(10));
     status_handle
         .set_service_status(ServiceStatus {
@@ -388,27 +445,73 @@ fn service_entry() -> Result<(), String> {
     Ok(())
 }
 
-/// Appends one line to the service log. Concurrent run threads
-/// serialize on the lock so lines never interleave.
-fn write_service_log(message: &str) {
-    static LOG_LOCK: Mutex<()> = Mutex::new(());
+/// Modification time plus size of the panel file, or `None` when it is
+/// absent. The pair catches an atomic replace, which rotates both.
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((modified, meta.len()))
+}
+
+/// Resolves the data root the service was registered with. Kept separate
+/// so a failure here can be reported to SCM before the loop starts.
+fn prepare_root() -> Result<PathBuf, String> {
     let args: Vec<OsString> = std::env::args_os().collect();
-    let root = args
+    let root_arg = args
         .windows(2)
         .find(|pair| pair[0] == "--root")
-        .map(|pair| PathBuf::from(&pair[1]));
-    let Some(root) = root else { return };
+        .map(|pair| PathBuf::from(&pair[1]))
+        .ok_or("Не передан каталог данных службы")?;
+    let root = deck_core::plain_path(
+        root_arg
+            .canonicalize()
+            .map_err(|e| format!("Невозможно открыть каталог данных: {e}"))?,
+    );
+    Ok(root)
+}
+
+/// Writes the journal row of a run that did not produce a result. The
+/// service has its own error path, so a nightly task that fails every time
+/// is visible in the UI journal, not only in log/service.log.
+fn record_failure(
+    history: &Option<Arc<deck_history::HistoryStore>>,
+    button: &ScriptButton,
+    source: &str,
+    error: &str,
+) {
+    let Some(history) = history else {
+        return;
+    };
+    if let Err(problem) = history.record(&crate::failed_summary(button, source, error)) {
+        write_service_log(&format!("History write failed: {problem}"));
+    }
+}
+
+/// Appends one line to the service log. Concurrent run threads
+/// serialize on the lock so lines never interleave.
+/// Last known file stamp (modification time and size) and the parse result
+/// that belongs to it. Clippy objected to the inline tuple: it is a named
+/// concept, not an accident.
+type PanelStamp = Option<(SystemTime, u64)>;
+type PanelCache = (PanelStamp, Result<deck_core::Deck, String>);
+
+fn write_service_log(message: &str) {
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+    // The root never changes for the life of the process: parsing the
+    // command line on every line was pure overhead.
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let root = ROOT.get_or_init(|| {
+        std::env::args_os()
+            .collect::<Vec<OsString>>()
+            .windows(2)
+            .find(|pair| pair[0] == "--root")
+            .map(|pair| PathBuf::from(&pair[1]))
+    });
+    let Some(root) = root.as_deref() else { return };
     let _guard = LOG_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("log/service.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339());
-    }
+    let _ = crate::append_log(&root.join("log/service.log"), message);
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, ErrorKind},
+    io::{self, Write},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -20,10 +20,7 @@ use uuid::Uuid;
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// How long a save may wait for another process holding the panel lock.
-const LOCK_WAIT: Duration = Duration::from_secs(4);
-/// A lock file untouched for longer than this is considered orphaned
-/// (its writer crashed) and may be stolen.
-const LOCK_STALE: Duration = Duration::from_secs(5);
+pub const LOCK_WAIT: Duration = Duration::from_secs(4);
 const LOCK_POLL: Duration = Duration::from_millis(40);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -127,6 +124,35 @@ impl Deck {
     }
 }
 
+/// Windows `canonicalize()` returns a verbatim path (`\\?\C:\…`).
+/// `cmd.exe` refuses such a path as its working directory ("UNC paths are not
+/// supported") and PowerShell shows it verbatim in `Get-Location`, so every
+/// path handed to a shell is converted back to the plain form. The `dunce`
+/// crate does the same; this keeps the dependency list unchanged.
+pub fn plain_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        // A lossy conversion would corrupt unusual file names: keep the
+        // verbatim path in that case instead of producing a wrong one.
+        if text.contains('\u{FFFD}') {
+            return path;
+        }
+        if let Some(plain) = strip_verbatim(&text) {
+            return PathBuf::from(plain);
+        }
+    }
+    path
+}
+
+/// Splits a verbatim Windows path into its plain form.
+fn strip_verbatim(text: &str) -> Option<String> {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    text.strip_prefix(r"\\?\").map(str::to_owned)
+}
+
 pub struct PortablePaths {
     pub root: PathBuf,
     pub config: PathBuf,
@@ -154,9 +180,10 @@ impl PortablePaths {
             webview: root.join("data/webview"),
             root,
         };
-        for dir in [
-            &p.config, &p.data, &p.images, &p.scripts, &p.logs, &p.temp, &p.webview,
-        ] {
+        // `images`/`scripts` stay in the struct (old installs have the
+        // folders and the model may grow import/export later) but are no
+        // longer created: nothing reads or writes them (F-19).
+        for dir in [&p.config, &p.data, &p.logs, &p.temp, &p.webview] {
             fs::create_dir_all(dir)
                 .map_err(|e| format!("Не удаётся создать {}: {e}", dir.display()))?;
         }
@@ -192,7 +219,10 @@ impl PortablePaths {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !name.starts_with("scriptdeck-") {
+            // Run scripts are `scriptdeck-<uuid>.ps1`; the per-button lock
+            // files are `.scriptdeck-run-<id>.lock` and used to be missed by
+            // this filter.
+            if !name.starts_with("scriptdeck-") && !name.starts_with(".scriptdeck-run-") {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -266,8 +296,14 @@ pub fn load_deck(path: &Path) -> Result<Deck, String> {
 /// the same revision cannot both succeed: the loser gets an explicit
 /// conflict instead of silently dropping the other window's changes.
 pub fn save_deck(path: &Path, deck: &Deck) -> Result<u64, String> {
+    save_deck_within(path, deck, LOCK_WAIT)
+}
+
+/// Same as [`save_deck`] with an explicit lock budget. Tests use a short
+/// budget instead of waiting the production four seconds.
+pub fn save_deck_within(path: &Path, deck: &Deck, wait: Duration) -> Result<u64, String> {
     deck.validate()?;
-    with_panel_lock(path, || {
+    with_panel_lock(path, wait, || {
         let current = read_valid(path);
         if let Some(current) = &current {
             if current.revision != deck.revision {
@@ -281,12 +317,31 @@ pub fn save_deck(path: &Path, deck: &Deck) -> Result<u64, String> {
             .parent()
             .ok_or_else(|| "Путь к панели не может быть пустым".to_string())?;
         fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку панели: {e}"))?;
+
+        // The temporary file is flushed to the device before the rename:
+        // otherwise a power loss can leave a truncated panel while the
+        // backup has already been rotated.
         let tmp = path.with_extension("json.tmp");
+        {
+            let mut file = fs::File::create(&tmp)
+                .map_err(|e| format!("Не удалось записать временный файл: {e}"))?;
+            file.write_all(&bytes)
+                .map_err(|e| format!("Не удалось записать временный файл: {e}"))?;
+            file.sync_all()
+                .map_err(|e| format!("Не удалось сбросить данные на диск: {e}"))?;
+        }
+
         let backup = path.with_extension("json.bak");
-        fs::write(&tmp, &bytes).map_err(|e| format!("Не удалось записать временный файл: {e}"))?;
-        if path.exists() {
+        if current.is_some() {
+            // Only a file that passed validate() may become the backup.
             fs::copy(path, &backup)
                 .map_err(|e| format!("Не удалось создать резервную копию: {e}"))?;
+        } else if path.exists() {
+            // An unreadable file is kept for diagnostics under its own
+            // name, never on top of a good backup.
+            let corrupt = path.with_extension("json.corrupt");
+            let _ = fs::remove_file(&corrupt);
+            let _ = fs::rename(path, &corrupt);
         }
         replace_file(&tmp, path)
             .map_err(|e| format!("Не удалось атомарно сохранить панель: {e}"))?;
@@ -294,46 +349,55 @@ pub fn save_deck(path: &Path, deck: &Deck) -> Result<u64, String> {
     })
 }
 
-/// Serializes writers through a lock file beside the panel. The lock is
-/// released when the process dies, and an orphaned lock left by a crash
-/// is stolen after LOCK_STALE so a retry is always possible.
-fn with_panel_lock<T>(target: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+/// Serializes writers through an OS lock on a file beside the panel.
+/// The lock is owned by the kernel and vanishes with the handle, so a
+/// crashed writer never blocks a retry and there are no "stale lock"
+/// heuristics to race with. The lock file itself is kept: unlinking it
+/// would race with a waiter that already opened the same file.
+fn with_panel_lock<T>(
+    target: &Path,
+    wait: Duration,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let lock_path = target.with_extension("json.lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("Не удалось открыть блокировку панели: {e}"))?;
     let started = Instant::now();
-    let mut stole = false;
-    let file = loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(file) => break file,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                let stale = fs::metadata(&lock_path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|m| m.elapsed().ok())
-                    .map(|age| age > LOCK_STALE)
-                    .unwrap_or(false);
-                if stale && !stole {
-                    // One steal attempt per save keeps two waiters from
-                    // removing each other's fresh lock in a loop.
-                    stole = true;
-                    let _ = fs::remove_file(&lock_path);
-                    continue;
-                }
-                if started.elapsed() >= LOCK_WAIT {
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => {
+                if started.elapsed() >= wait {
                     return Err("Панель сохраняется другим окном; повторите позже".into());
                 }
                 thread::sleep(LOCK_POLL);
             }
-            Err(e) => return Err(format!("Не удалось заблокировать панель: {e}")),
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(format!("Не удалось заблокировать панель: {e}"))
+            }
         }
-    };
-    let result = f();
-    drop(file);
-    let _ = fs::remove_file(&lock_path);
-    result
+    }
+    // The guard releases the lock when it is dropped, including on the
+    // error paths above.
+    let _guard = PanelLock(file);
+    f()
+}
+
+/// Releases the OS lock on drop; the file stays on disk on purpose.
+struct PanelLock(fs::File);
+
+impl Drop for PanelLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 #[cfg(not(windows))]
@@ -344,7 +408,9 @@ fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
     let from_wide: Vec<u16> = from
         .as_os_str()
         .encode_wide()
@@ -357,11 +423,13 @@ fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
         .collect();
     // MOVEFILE_REPLACE_EXISTING replaces a target another process may
     // hold open for reading: the file becomes shared with delete.
+    // MOVEFILE_WRITE_THROUGH makes the rename reach the device before the
+    // call returns, so the panel cannot be lost while the backup is gone.
     let ok = unsafe {
         MoveFileExW(
             from_wide.as_ptr(),
             to_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING,
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
     };
     if ok != 0 {
@@ -422,9 +490,11 @@ mod tests {
         assert_eq!(load_deck(&path).unwrap(), d);
         let rev = save_deck(&path, &d).unwrap();
         assert_eq!(rev, 2);
-        // The second save backs up the first version.
+        // The second save backs up the first version. The lock file is
+        // kept on purpose: it is the carrier of the OS lock, not a marker
+        // that has to be cleaned up.
         assert!(path.with_extension("json.bak").exists());
-        assert!(!dir.path().join("deck.json.lock").exists());
+        assert!(dir.path().join("deck.json.lock").exists());
     }
 
     #[test]
@@ -443,6 +513,32 @@ mod tests {
         deck.columns = 4;
         assert_eq!(save_deck(&path, &deck).unwrap(), 1);
         assert_eq!(load_deck(&path).unwrap().columns, 4);
+    }
+
+    /// F-19: the lock file of a deleted button used to live forever,
+    /// because the sweep only looked at `scriptdeck-*` names.
+    #[test]
+    fn a_stale_button_lock_is_removed_and_a_fresh_one_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("ScriptDeck.exe");
+        fs::write(&exe, b"stub").unwrap();
+        let paths = PortablePaths::beside(&exe).unwrap();
+        let stale = paths.temp.join(".scriptdeck-run-11111111.lock");
+        let fresh = paths.temp.join(".scriptdeck-run-22222222.lock");
+        fs::write(&stale, b"").unwrap();
+        fs::write(&fresh, b"").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let _ = PortablePaths::beside(&exe).unwrap();
+
+        assert!(!stale.exists(), "a month-old lock must be swept");
+        assert!(fresh.exists(), "a lock of a live run must stay");
     }
 
     #[test]
@@ -550,6 +646,71 @@ mod tests {
             load_err.contains("Некорректное выражение cron") || load_err.contains("повреждён"),
             "{load_err}"
         );
+    }
+
+    #[test]
+    fn saving_over_a_corrupt_file_keeps_the_good_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let mut deck = valid_deck();
+        save_deck(&path, &deck).unwrap();
+        deck.revision = 1;
+        save_deck(&path, &deck).unwrap();
+        let backup = path.with_extension("json.bak");
+        assert!(read_valid(&backup).is_some(), "the backup must be readable");
+        // The panel file is damaged after the save; the backup is the only
+        // good copy left.
+        fs::write(&path, b"{ broken").unwrap();
+        let recovered = load_deck(&path).unwrap();
+        save_deck_within(&path, &recovered, Duration::from_millis(50)).unwrap();
+        assert!(
+            read_valid(&backup).is_some(),
+            "a corrupt file must never overwrite a valid backup"
+        );
+        assert!(
+            path.with_extension("json.corrupt").exists(),
+            "the corrupt file is kept for diagnostics"
+        );
+        assert!(read_valid(&path).is_some());
+    }
+
+    #[test]
+    fn a_second_writer_reports_busy_instead_of_waiting_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path.with_extension("json.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let err = save_deck_within(&path, &Deck::default(), Duration::from_millis(60)).unwrap_err();
+        assert!(err.contains("другим окном"), "{err}");
+        assert!(!path.exists(), "a rejected save writes nothing");
+        // Releasing the other writer lets the save through.
+        held.unlock().unwrap();
+        assert_eq!(
+            save_deck_within(&path, &Deck::default(), Duration::from_millis(60)).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn verbatim_paths_are_converted_back_to_plain_ones() {
+        assert_eq!(
+            strip_verbatim(r"\\?\C:\Tools\Deck").as_deref(),
+            Some(r"C:\Tools\Deck")
+        );
+        assert_eq!(
+            strip_verbatim(r"\\?\UNC\server\share").as_deref(),
+            Some(r"\\server\share")
+        );
+        assert_eq!(strip_verbatim(r"C:\Tools\Deck"), None);
+        // The public helper is a no-op where verbatim paths do not exist.
+        let path = PathBuf::from("relative/deck.json");
+        assert_eq!(plain_path(path.clone()), path);
     }
 
     #[test]

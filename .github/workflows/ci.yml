@@ -7,85 +7,46 @@ on:
 permissions:
   contents: read
 jobs:
-  # Formatting runs as its own check: rustfmt diffs travel as
-  # annotations, and a separate job keeps that budget independent from
-  # the build job (GitHub caps annotations per check run).
+  # Formatting is a one-line check: the multi-step annotation dance this job
+  # used to carry (base64 patch chunks as annotations) is not needed any more.
   format:
-    runs-on: windows-2025
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: rustfmt
+        run: |
+          rustup component add rustfmt --toolchain "$(rustup show active-toolchain | cut -d' ' -f1)"
+          cargo fmt --all -- --check
+
+  # Cheap dependency check: allowed to fail without blocking the build, but a
+  # known vulnerable package shows up as a red check (F-17).
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          components: rustfmt
-      - name: Check Rust formatting
-        shell: pwsh
-        run: |
-          # Per-step annotation budget is 10: the first chunk group is
-          # emitted here, the rest in the next step.
-          $ErrorActionPreference = 'Continue'
-          cargo fmt --all *> fmt-run.log
-          $fmtExit = $LASTEXITCODE
-          git diff --output=fmt.patch -- '*.rs'
-          $patch = Get-Item fmt.patch -ErrorAction SilentlyContinue
-          if ($fmtExit -ne 0) {
-            Copy-Item fmt-run.log fmt-fail.log
-            "FMT_FAIL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
-          if ($patch -and $patch.Length -gt 0) {
-            "FMT_PATCH=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fmt.patch'))
-            $chunk = 4000
-            $total = [int][Math]::Ceiling($b64.Length / $chunk)
-            for ($i = 1; $i -le [Math]::Min(10, $total); $i++) {
-              $start = ($i - 1) * $chunk
-              $len = [Math]::Min($chunk, $b64.Length - $start)
-              Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
-            }
-          }
-          exit 0
-      - name: Emit fmt chunks 11-20
-        if: env.FMT_PATCH == '1'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'fmt.patch')))
-          $chunk = 4000
-          $total = [int][Math]::Ceiling($b64.Length / $chunk)
-          for ($i = 11; $i -le [Math]::Min(20, $total); $i++) {
-            $start = ($i - 1) * $chunk
-            $len = [Math]::Min($chunk, $b64.Length - $start)
-            Write-Host "::notice title=FMTPATCH $i/$total::FMTPATCH:$i`:$total`:$($b64.Substring($start, $len))"
-          }
-      - name: Enforce formatting
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          if ($env:FMT_FAIL -eq '1') {
-            $tail = (Get-Content fmt-fail.log -Tail 40) -join ' | '
-            Write-Host "::error title=cargo fmt failed::$tail"
-            exit 1
-          }
-          if ($env:FMT_PATCH -eq '1') {
-            Write-Host "::error title=Rust sources are not rustfmt-clean::apply the FMTPATCH annotations as a patch and push"
-            exit 1
-          }
-          Write-Host 'Rust sources are rustfmt-clean.'
+          node-version: 22.22.2
+      - name: npm audit
+        working-directory: frontend
+        run: npm audit --audit-level=high
 
   checks:
     runs-on: windows-2025
     env:
       CARGO_BUILD_JOBS: 1
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # rust-toolchain.toml is the only place that names the toolchain.
+      - name: Install the pinned toolchain
+        shell: pwsh
+        run: rustup show
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22.22.2
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Rust tests
         shell: pwsh
         run: |
@@ -120,7 +81,7 @@ jobs:
           Get-Content cargo-service.log -Tail 15
       - name: Upload Rust test diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rust-test-log-${{ github.sha }}
           path: cargo-test.log
@@ -196,7 +157,7 @@ jobs:
               Start-Sleep -Seconds 8
               $process.Refresh()
               if ($process.HasExited) { throw "ScriptDeck exited during startup with code $($process.ExitCode)" }
-              foreach ($dir in @('config','data','images','scripts','log','tmp')) {
+              foreach ($dir in @('config','data','log','tmp')) {
                 if (-not (Test-Path (Join-Path (Split-Path $exe) $dir))) { throw "Portable data directory missing: $dir" }
               }
               Write-Host 'ScriptDeck.exe remained alive after launch and initialized portable folders.'
@@ -236,7 +197,7 @@ jobs:
           }
           Get-Content cargo-clippy.log -Tail 25
       - name: Upload built ScriptDeck application
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ScriptDeck-win-x64-${{ github.sha }}
           path: staging/ScriptDeck/*

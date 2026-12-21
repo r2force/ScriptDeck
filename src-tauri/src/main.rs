@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use chrono::Local;
 use deck_core::{load_deck, save_deck, Deck, PortablePaths};
-use deck_history::{HistoryStore, RunSummary};
+use deck_history::HistoryStore;
 use deck_runner::{RunManager, RunOutput};
 use deck_scheduler::CronExpression;
 use scriptdeck::{run_summary, windows_service};
@@ -9,12 +9,16 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
+/// Every IPC command runs on the blocking pool (`#[tauri::command(async)]`):
+/// a command without it executes on the main thread, so a panel lock held by
+/// another window (up to four seconds), a SQLite read or an SCM query would
+/// freeze the window. `run_button` is a real `async fn` for the same reason.
 struct AppState {
     paths: PortablePaths,
     history: Result<HistoryStore, String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> {
     load_deck(&state.paths.deck_file()).map_err(|error| {
         log_app(&state.paths, &format!("deck load failed: {error}"));
@@ -24,7 +28,7 @@ fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> {
 
 /// Persists the panel, checking the expected revision and returning the
 /// new one so the UI can confirm what was actually written.
-#[tauri::command]
+#[tauri::command(async)]
 fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<u64, String> {
     match save_deck(&state.paths.deck_file(), &deck) {
         Ok(revision) => {
@@ -38,8 +42,8 @@ fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<u64, String
     }
 }
 
-#[tauri::command]
-fn get_runs(state: tauri::State<'_, AppState>) -> Result<Vec<RunSummary>, String> {
+#[tauri::command(async)]
+fn get_runs(state: tauri::State<'_, AppState>) -> Result<deck_history::HistoryPage, String> {
     state
         .history
         .as_ref()
@@ -48,7 +52,7 @@ fn get_runs(state: tauri::State<'_, AppState>) -> Result<Vec<RunSummary>, String
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn preview_cron(expression: String, count: usize) -> Result<Vec<String>, String> {
     let cron = CronExpression::parse(&expression).map_err(|e| e.to_string())?;
     Ok(cron
@@ -63,8 +67,19 @@ async fn run_button(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     button_id: Uuid,
+    expected_revision: Option<u64>,
 ) -> Result<RunOutput, String> {
-    let deck = load_deck(&state.paths.deck_file())?;
+    // The read is a blocking file operation: it belongs on the blocking
+    // pool, not in the async runtime thread that serves the UI (F-19).
+    let deck_path = state.paths.deck_file();
+    let deck = tauri::async_runtime::spawn_blocking(move || load_deck(&deck_path))
+        .await
+        .map_err(|error| format!("Не удалось прочитать панель: {error}"))??;
+    // `expected_revision` — ревизия, которую видит окно. Запускать кнопку из
+    // другой версии панели нельзя: исполнилась бы не та команда, что на экране.
+    if expected_revision.is_some_and(|expected| deck.revision != expected) {
+        return Err("Панель изменилась после последнего сохранения; повторите запуск".into());
+    }
     let button = deck
         .buttons
         .into_iter()
@@ -90,6 +105,7 @@ async fn run_button(
                 &state.paths,
                 &format!("run failed: {}: {error}", button_meta.name),
             );
+            record_failure(&state, &button_meta, "Вручную", &error);
             return Err(error);
         }
         Err(error) => {
@@ -98,6 +114,7 @@ async fn run_button(
                 &state.paths,
                 &format!("run failed: {}: {message}", button_meta.name),
             );
+            record_failure(&state, &button_meta, "Вручную", &message);
             return Err(message);
         }
     };
@@ -124,7 +141,7 @@ async fn run_button(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
     let cancelled = app.state::<Arc<RunManager>>().cancel(button_id);
     let state = app.state::<AppState>();
@@ -132,12 +149,12 @@ fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
     cancelled
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn service_status() -> windows_service::Status {
     windows_service::status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     log_app(&state.paths, "service install requested");
     windows_service::request_elevation(&state.paths.root, true).map_err(|error| {
@@ -149,7 +166,7 @@ fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
     log_app(&state.paths, "service uninstall requested");
     windows_service::request_elevation(&state.paths.root, false).map_err(|error| {
@@ -189,15 +206,46 @@ fn style_titlebar(window: &tauri::WebviewWindow) {
     }
 }
 
-fn log_app(paths: &PortablePaths, message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paths.logs.join("app.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339());
+/// A run that never started (busy button, missing folder, failed spawn)
+/// also lands in the journal, so the failure survives a restart instead of
+/// living only in log/app.log.
+fn record_failure(state: &AppState, button: &deck_core::ScriptButton, source: &str, error: &str) {
+    let Ok(history) = &state.history else {
+        return;
+    };
+    if let Err(problem) = history.record(&scriptdeck::failed_summary(button, source, error)) {
+        log_app(&state.paths, &format!("History write failed: {problem}"));
     }
+}
+
+fn log_app(paths: &PortablePaths, message: &str) {
+    let _ = scriptdeck::append_log(&paths.logs.join("app.log"), message);
+}
+
+/// `windows_subsystem = "windows"` swallows `eprintln!`, so a startup
+/// failure used to look like "the app does not start at all". The user gets
+/// the reason in a message box instead (F-19).
+#[cfg(windows)]
+fn fatal(message: &str) -> ! {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    eprintln!("{message}");
+    let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    let caption: Vec<u16> = "ScriptDeck".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+    std::process::exit(2)
+}
+
+#[cfg(not(windows))]
+fn fatal(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(2)
 }
 
 fn main() {
@@ -246,11 +294,19 @@ fn main() {
             return;
         }
     }
-    let exe = std::env::current_exe().expect("cannot resolve executable path");
-    let paths = PortablePaths::beside(&exe).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(2)
-    });
+    // The panel is a singleton: a second window would only fight over the
+    // same deck.json. The second launch focuses the running window.
+    if !scriptdeck::single_instance::acquire() {
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => fatal(&format!("Не удалось определить путь к приложению: {error}")),
+    };
+    let paths = match PortablePaths::beside(&exe) {
+        Ok(paths) => paths,
+        Err(error) => fatal(&error),
+    };
     #[cfg(windows)]
     {
         // WebView2: pin the portable profile (and the bundled fixed

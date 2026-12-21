@@ -1,195 +1,55 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
-  LayoutGrid, CalendarDays, History, Settings2, Terminal, DatabaseBackup, BrushCleaning,
-  Globe, FolderSync, Server, HardDrive, CodeXml, Play, Plus, Ellipsis, ArrowRight, Check, X,
-  Clock3, Hand, CalendarClock, ChevronRight, SlidersHorizontal, Trash2, GripVertical, Pause,
-  Square, Menu, Monitor, RotateCcw, TriangleAlert,
+  Play, Plus, ArrowRight, Check, X, Hand, CalendarClock, ChevronRight, SlidersHorizontal,
+  Trash2, Pause, Menu, Monitor, RotateCcw, TriangleAlert, Terminal, Server,
 } from 'lucide-react'
 import './deck.css'
 import { open } from '@tauri-apps/plugin-dialog'
-import exampleButtons from './button-examples.json'
-import CronField from './CronField'
-import { CRON_TEMPLATE, checkCron } from './cron'
+import CronField, { CRON_TEMPLATE } from './CronField'
 import {
   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
-  type Deck as DeckWire, type RunSummary, type ServiceStatus, type Shell,
+  type Deck as DeckWire, type ServiceStatus, type Shell,
 } from './ipc'
+import {
+  pages, symbols, icons, colors, initial, demoJournal, cronSummary, Pad, RunDetails,
+  logFromSummary, panelSignature, serviceLabels,
+  type Item, type Log,
+} from './panel'
 
 const nativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-const pages = ['Панель', 'Расписание', 'Журнал', 'Настройки']
-const symbols = [LayoutGrid, CalendarDays, History, Settings2]
-const icons = [DatabaseBackup, BrushCleaning, Globe, FolderSync, Server, HardDrive, CodeXml, Terminal]
-const colors = ['#a98aff', '#52dbbc', '#63b7ff', '#ffac61', '#ff818a', '#59d3f1', '#ee90de', '#ffcf54']
 
-type Item = {
-  id: number
-  nativeId?: string
-  name: string
-  icon: number
-  color: number
-  shell: Shell
-  command: string
-  cron: string
-  active: boolean
-  timeout: number
-  dir: string
-  ask: boolean
-}
-
-const initial: Item[] = exampleButtons.map((button, id) => ({ ...button, id, shell: button.shell as Shell }))
-
-function cronSummary(item: Item) {
-  if (!item.cron) return 'без расписания'
-  if (!checkCron(item.cron).ok) return 'ошибка в выражении'
-  return item.active ? 'включено в планировщик' : 'выключено'
-}
-
-// Journal row as the UI shows it; `summaryOnly` marks rows that come
-// from the encrypted store (no command text, no output by design).
-type Log = {
-  key: string
-  nativeId?: string
-  name: string
-  icon: number
-  time: string
-  auto: boolean
-  result: string
-  duration: string
-  command?: string
-  shellName?: string
-  source?: string
-  stdout?: string
-  stderr?: string
-  exitCode?: number | null
-  error?: string | null
-  timedOut?: boolean
-  running?: boolean
-  summaryOnly?: boolean
-}
-
-const demoTimes = ['14:32:08', '14:25:41', '14:00:00', '13:56:20', '12:11:02', '11:45:09']
-const demoDurations = ['12,4', '0,8', '3,2', '1,6', '0,4', '5,9']
-const demoJournal: Log[] = [0, 2, 3, 1, 5, 6].map((n, i) => ({
-  key: `demo-${i}`,
-  name: initial[n].name,
-  icon: initial[n].icon,
-  time: demoTimes[i],
-  auto: i === 2,
-  result: i === 2 ? 'Ошибка' : 'Успешно',
-  duration: demoDurations[i],
-  shellName: initial[n].shell,
-  source: i === 2 ? 'Расписание' : 'Вручную',
-  exitCode: i === 2 ? 1 : 0,
-}))
-
-function Waves({ n }: { n: number }) {
-  return (
-    <svg className="waves" viewBox="0 0 220 110" preserveAspectRatio="none" aria-hidden="true">
-      {Array.from({ length: 17 }, (_, i) => (
-        <path key={i} d={`M0 ${78 + i * 2} C 76 ${112 - i * 3} 110 ${-43 + (n % 3) * 16 + i * 5} 159 ${23 + (n % 3) * 7 + i * 2} S 213 ${37 + i * 4} 245 ${-24 + i * 4}`} fill="none" stroke="currentColor" strokeWidth=".85" />
-      ))}
-    </svg>
-  )
-}
-
-function RunDetails({ log, running = false, onCancel }: { log: Log | null; running?: boolean; onCancel?: () => void }) {
-  if (!log) {
-    return <div className="console">{running ? 'Подготовка запуска…' : 'Нет подробностей запуска.'}</div>
-  }
-  const output = [
-    log.stdout && `STDOUT:\n${log.stdout}`,
-    log.stderr && `STDERR:\n${log.stderr}`,
-    log.error && `Ошибка: ${log.error}`,
-  ].filter(Boolean).join('\n\n')
-  return (
-    <section className="runDetails">
-      <dl>
-        {log.command && (<><dt>Команда</dt><dd><code>{log.command}</code></dd></>)}
-        <dt>Интерпретатор</dt><dd>{log.shellName || '—'}</dd>
-        <dt>Источник</dt><dd>{log.source || (log.auto ? 'Расписание' : 'Вручную')}</dd>
-        <dt>Запуск</dt><dd>{log.time}</dd>
-        <dt>Код выхода</dt><dd>{running ? 'Выполняется…' : log.exitCode ?? '—'}</dd>
-        <dt>Длительность</dt><dd>{running ? 'Выполняется…' : log.duration === '—' ? '—' : `${log.duration} с`}</dd>
-      </dl>
-      <h3>Вывод команды</h3>
-      <pre>
-        {output ||
-          (running
-            ? 'Ожидание вывода…'
-            : log.summaryOnly
-              ? 'Журнал хранит зашифрованную сводку: без текста команд и вывода.'
-              : 'Вывод отсутствует.')}
-      </pre>
-      {running && onCancel && (
-        <button className="control" onClick={onCancel}><Square />Остановить</button>
-      )}
-    </section>
-  )
-}
-
-function logFromSummary(row: RunSummary, items: Item[]): Log {
-  const item = items.find(candidate => candidate.nativeId === row.buttonId)
-  const result = row.cancelled
-    ? 'Отменено'
-    : row.timedOut || row.error || row.exitCode !== 0
-      ? 'Ошибка'
-      : 'Успешно'
-  return {
-    key: row.runId || `${row.buttonId}-${row.startedAt}`,
-    nativeId: row.buttonId,
-    name: row.buttonName,
-    icon: item?.icon ?? 0,
-    time: new Date(row.startedAt).toLocaleString('ru-RU'),
-    auto: row.source === 'Расписание',
-    result,
-    duration: (row.durationMs / 1000).toFixed(1),
-    shellName: row.shell,
-    source: row.source,
-    exitCode: row.exitCode,
-    error: row.error,
-    timedOut: row.timedOut,
-    summaryOnly: true,
-  }
-}
-
-// Канонический отпечаток панели: по нему решается, нужна ли запись вообще.
-// Благодаря ему загрузка панели не пишет файл, а ревизия не растёт на старте.
-function panelSignature(columns: number, rows: number, size: number, items: Item[]) {
-  return JSON.stringify([
-    columns, rows, size,
-    items.map(i => [i.nativeId ?? '', i.name, i.icon, i.color, i.shell, i.command,
-      i.dir, i.timeout, i.ask, i.cron, i.active]),
-  ])
-}
-
-const serviceLabels: Record<string, string> = {
-  missing: 'не установлена',
-  stopped: 'остановлена',
-  startPending: 'запускается',
-  stopPending: 'останавливается',
-  running: 'работает',
-  paused: 'на паузе',
-  error: 'неизвестное состояние',
-}
+// Демо-режим (localStorage, выдуманный журнал) — только для разработки:
+// в production-сборке `import.meta.env.DEV` равно false, и весь демо-путь
+// вырезается сборщиком.
+const demoMode = !nativeApp && import.meta.env.DEV
 
 export default function Deck() {
   const [page, go] = useState(0)
   const [menu, toggle] = useState(false)
   const [edit, setEdit] = useState(false)
   const [items, setItems] = useState<Item[]>(() =>
-    nativeApp ? [] : (JSON.parse(localStorage.getItem('demo-items') || 'null') ?? initial))
-  const [journal, setJournal] = useState<Log[]>(nativeApp ? [] : demoJournal)
+    demoMode ? (JSON.parse(localStorage.getItem('demo-items') || 'null') ?? initial) : initial)
+  const [journal, setJournal] = useState<Log[]>(demoMode ? demoJournal : [])
+  // Сколько записей журнала не удалось расшифровать (потерян ключ, порча).
+  const [skippedRuns, setSkippedRuns] = useState(0)
   const [lastRun, setLastRun] = useState<Log | null>(null)
   const [runningIds, setRunningIds] = useState<Record<number, boolean>>({})
   const [openEntry, setOpenEntry] = useState<string | null>(null)
   const [draft, setDraft] = useState<Item | null>(null)
   const [filter, filterBy] = useState('Все')
-  const [cols, columns] = useState(nativeApp ? 4 : Number(localStorage.getItem('demo-cols')) || 4)
-  const [rows, setRows] = useState(Number(localStorage.getItem('demo-rows')) || 2)
-  const [buttonSize, setButtonSize] = useState(Number(localStorage.getItem('demo-size')) || 100)
-  const [loaded, setLoaded] = useState(!nativeApp)
+  const [cols, columns] = useState(demoMode ? Number(localStorage.getItem('demo-cols')) || 4 : 4)
+  const [rows, setRows] = useState(demoMode ? Number(localStorage.getItem('demo-rows')) || 2 : 2)
+  const [buttonSize, setButtonSize] = useState(demoMode ? Number(localStorage.getItem('demo-size')) || 100 : 100)
+  const [loaded, setLoaded] = useState(demoMode)
   const [notice, setNotice] = useState('')
+  // Валидность черновика расписания сообщает CronField: проверяет её Rust
+  // через preview_cron, поэтому второго валидатора в UI нет.
+  const [cronOk, setCronOk] = useState(true)
+  // Текст последней ошибки записи: пока он есть, запуск кнопки запрещён, а
+  // баннер предлагает «Повторить» или «Отменить изменения».
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [retryToken, retry] = useState(0)
   const [conflict, setConflict] = useState(false)
   const [previews, setPreviews] = useState<Record<number, string[]>>({})
   const [service, setService] = useState<ServiceStatus>({ installed: false, running: false })
@@ -200,6 +60,12 @@ export default function Deck() {
   const versionRef = useRef(1)
   const revisionRef = useRef(0)
   const lastSavedRef = useRef('')
+  // Записи панели сериализуются: вторая не может уйти с ревизией, которую
+  // первая ещё не подтвердила. pendingSave — последняя запись, которую видит
+  // пользователь; saveTail — цепочка, которая не рвётся из-за одной ошибки.
+  const pendingSave = useRef<Promise<unknown>>(Promise.resolve())
+  const saveTail = useRef<Promise<unknown>>(Promise.resolve())
+  const saveErrorRef = useRef<string | null>(null)
   const itemsRef = useRef(items)
   const demoTimer = useRef<number | null>(null)
   useEffect(() => { itemsRef.current = items }, [items])
@@ -263,7 +129,7 @@ export default function Deck() {
   // keystroke, and no write at all when the panel did not change (R1).
   useEffect(() => {
     if (!loaded) return
-    if (!nativeApp) {
+    if (demoMode) {
       localStorage.setItem('demo-items', JSON.stringify(items))
       localStorage.setItem('demo-cols', String(cols))
       localStorage.setItem('demo-rows', String(rows))
@@ -273,10 +139,7 @@ export default function Deck() {
     const signature = panelSignature(cols, rows, buttonSize, items)
     if (signature === lastSavedRef.current) return
     const timer = window.setTimeout(() => {
-      const deck = {
-        // Схемная версия неизменна, ревизия — та, что вернул бэкенд.
-        version: versionRef.current,
-        revision: revisionRef.current,
+      const panel = {
         columns: cols,
         rows,
         buttonSize,
@@ -294,20 +157,32 @@ export default function Deck() {
           enabled: i.active,
         })),
       }
-      putDeck(deck)
+      const job = saveTail.current
+        .then(() => {
+          // Ревизия читается в момент записи, а не в момент правки: она
+          // принадлежит последнему подтверждённому снимку.
+          const deck = { version: versionRef.current, revision: revisionRef.current, ...panel }
+          return putDeck(deck)
+        })
         .then(revision => {
           revisionRef.current = revision
           lastSavedRef.current = signature
+          saveErrorRef.current = null
+          setSaveError(null)
           setConflict(false)
-        })
-        .catch(e => {
-          const message = String(e)
+        }, (error: unknown) => {
+          const message = String(error)
+          saveErrorRef.current = message
+          setSaveError(message)
           if (message.includes('другом окне')) setConflict(true)
           setNotice('Не удалось сохранить панель: ' + message)
+          throw error
         })
+      saveTail.current = job.catch(() => undefined)
+      pendingSave.current = job
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [items, cols, rows, buttonSize, loaded])
+  }, [items, cols, rows, buttonSize, loaded, retryToken])
 
   // Journal + service status refresh while the window is open.
   useEffect(() => {
@@ -315,9 +190,12 @@ export default function Deck() {
     let live = true
     const tick = () => {
       getRuns()
-        .then(rows => {
-          if (!live || !Array.isArray(rows)) return
-          setJournal(prev => mergeByKey(prev, rows.map(row => logFromSummary(row, itemsRef.current))))
+        .then(page => {
+          if (!live || !page || !Array.isArray(page.rows)) return
+          setJournal(prev =>
+            mergeByKey(prev, page.rows.map(row => logFromSummary(row, itemsRef.current))))
+          // Нечитаемые записи не исчезают молча: пользователь видит их число.
+          setSkippedRuns(page.skipped || 0)
         })
         .catch(() => { /* encrypted store unavailable: keep the last journal */ })
     }
@@ -362,8 +240,17 @@ export default function Deck() {
   // panel instead of overwriting the other window's changes.
   function reloadPanel() {
     getDeck()
-      .then(deck => { applyDeck(deck); setNotice('') })
+      .then(deck => { applyDeck(deck); setNotice(''); saveErrorRef.current = null; setSaveError(null) })
       .catch(e => setNotice('Не удалось загрузить панель: ' + String(e)))
+  }
+
+  // Повторная запись того же снимка: сигнатура не совпадает с сохранённой,
+  // поэтому эффект записи сработает снова.
+  function retrySave() {
+    saveErrorRef.current = null
+    setSaveError(null)
+    setNotice('')
+    retry(attempt => attempt + 1)
   }
 
   useEffect(() => {
@@ -371,6 +258,18 @@ export default function Deck() {
     window.addEventListener('keydown', esc)
     return () => window.removeEventListener('keydown', esc)
   }, [])
+
+  // Единая точка перестановки: и drag-and-drop, и кнопки для клавиатуры.
+  const moveItem = (from: number, to: number) => {
+    setItems(current => {
+      if (from === to || from < 0 || to < 0 || from >= current.length || to >= current.length) {
+        return current
+      }
+      const next = [...current]
+      next.splice(to, 0, ...next.splice(from, 1))
+      return next
+    })
+  }
 
   function add() {
     setDraft({
@@ -380,14 +279,14 @@ export default function Deck() {
       icon: 7,
       command: '',
       name: '',
-      cron: CRON_TEMPLATE,
+      cron: '',
       active: false,
     })
   }
 
   // Runs never open a dialog: the result appears inline in the panel
   // (user complaint 3), the journal keeps the encrypted summary.
-  function start(item: Item) {
+  async function start(item: Item) {
     if (runningIds[item.id]) return
     if (item.ask && !confirm(`Запустить «${item.name}»?`)) return
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -419,6 +318,17 @@ export default function Deck() {
       setNotice('Сначала сохраните кнопку.')
       return
     }
+    // Запускается только подтверждённая версия: пока запись в пути, ждём её,
+    // а после отказа запуск отменяется, чтобы не исполнить прежнюю команду.
+    try {
+      await pendingSave.current
+    } catch {
+      /* текст ошибки уже показан баннером */
+    }
+    if (saveErrorRef.current) {
+      setNotice('Изменения не сохранены — запуск отменён. Повторите сохранение.')
+      return
+    }
     const activity: Log = {
       key: `run-${stamp}`,
       nativeId: item.nativeId,
@@ -434,7 +344,7 @@ export default function Deck() {
     }
     setLastRun(activity)
     setRunningIds(state => ({ ...state, [item.id]: true }))
-    runButton(item.nativeId)
+    runButton(item.nativeId, revisionRef.current)
       .then(result => {
         const status = result.cancelled
           ? 'Отменено'
@@ -482,6 +392,27 @@ export default function Deck() {
     cancelButton(log.nativeId).catch(() => { /* the run reports its own final state */ })
   }
 
+  // «Примеры» дополняют панель, а не заменяют её: раньше одно нажатие
+  // стирало все кнопки пользователя и раскладку.
+  function restoreExamples() {
+    const have = new Set(items.map(item => item.name))
+    const missing = initial
+      .filter(example => !have.has(example.name))
+      .map((example, index) => ({
+        ...example,
+        id: Date.now() + index,
+        nativeId: nativeApp ? crypto.randomUUID() : undefined,
+        active: false,
+      }))
+    if (!missing.length) {
+      setNotice('Все примеры уже на панели.')
+      return
+    }
+    const next = [...items, ...missing].slice(0, 64)
+    setItems(next)
+    setNotice(`Добавлено примеров: ${next.length - items.length}. Существующие кнопки не изменились.`)
+  }
+
   function update(item: Item) {
     setItems(items.some(i => i.id === item.id) ? items.map(i => (i.id === item.id ? item : i)) : [...items, item])
     close()
@@ -502,8 +433,8 @@ export default function Deck() {
 
   const matches = journal.filter(l => filter === 'Все' || filter === l.result)
   const newItem = !items.some(i => i.id === draft?.id)
-  // Пустое поле — «без расписания»; непустое должно разбираться.
-  const cronReady = !draft || !draft.cron.trim() || checkCron(draft.cron).ok
+  // Пустое поле — «без расписания»; непустое проверяет preview_cron.
+  const cronReady = !draft || !draft.cron.trim() || cronOk
   const serviceLabel = service.state
     ? serviceLabels[service.state] ?? service.state
     : service.running ? 'работает' : service.installed ? 'остановлена' : 'не установлена'
@@ -556,41 +487,19 @@ export default function Deck() {
               </div>
             )}
             <div className="pads" style={{ '--cols': cols, '--rows': rows, '--button-scale': buttonSize / 100 } as CSSProperties}>
-              {items.map((item, i) => {
-                const Icon = icons[item.icon]
-                return (
-                  <div
-                    key={item.id}
-                    className={'pad ' + (edit ? 'moving' : '')}
-                    style={{ '--c': colors[item.icon] } as CSSProperties}
-                    draggable={edit}
-                    onDragStart={() => { drag.current = i }}
-                    onDragOver={e => e.preventDefault()}
-                    onDrop={() => {
-                      if (edit && drag.current >= 0) {
-                        const a = [...items]
-                        a.splice(i, 0, ...a.splice(drag.current, 1))
-                        setItems(a)
-                        drag.current = -1
-                      }
-                    }}
-                  >
-                    <Waves n={item.icon} />
-                    <button className="padFace" onClick={() => (edit ? setDraft(item) : start(item))}>
-                      <Icon className="glyph" size={35} strokeWidth={1.8} />
-                      <strong>{item.name}</strong>
-                      <span>
-                        {item.shell}
-                        {item.cron && item.active && <Clock3 size={14} />}
-                      </span>
-                      <i>{edit ? <GripVertical size={18} /> : <Play size={15} fill="currentColor" />}</i>
-                    </button>
-                    <button className="dots" aria-label={'Изменить: ' + item.name} onClick={() => setDraft(item)}>
-                      <Ellipsis size={21} />
-                    </button>
-                  </div>
-                )
-              })}
+              {items.map((item, i) => (
+                <Pad
+                  key={item.id}
+                  item={item}
+                  index={i}
+                  count={items.length}
+                  edit={edit}
+                  dragging={drag}
+                  onStart={start}
+                  onEdit={setDraft}
+                  onMove={moveItem}
+                />
+              ))}
               {items.length < 64 && <button className="emptyPad" onClick={add}><Plus size={26} />Добавить кнопку</button>}
             </div>
 
@@ -642,6 +551,12 @@ export default function Deck() {
         {page === 2 && (
           <>
             <div className="logTitle"><h2>Журнал запусков</h2></div>
+            {skippedRuns > 0 && (
+              <p role="status">
+                {skippedRuns} записей не удалось прочитать: возможно, потерян ключ истории.
+                Остальные записи показаны ниже.
+              </p>
+            )}
             <div className="logBox">
               <div className="entry headings">
                 <span>Скрипт</span><span>Источник</span><span>Время</span><span>Длительность</span><span>Статус</span><span />
@@ -736,20 +651,8 @@ export default function Deck() {
                 ? 'Без запущенной службы cron-расписания не выполняются. Ручной запуск — от текущего пользователя.'
                 : 'Демо-режим: команды не исполняются, настройки хранятся в браузере.'}
             </div>
-            <button
-              className="control"
-              onClick={() => {
-                if (confirm('Восстановить примеры и удалить изменения?')) {
-                  setItems(initial.map(item => ({ ...item, nativeId: nativeApp ? crypto.randomUUID() : undefined, active: false })))
-                  setJournal(demoJournal)
-                  setLastRun(null)
-                  columns(4)
-                  setRows(2)
-                  setButtonSize(100)
-                }
-              }}
-            >
-              <RotateCcw />Восстановить примеры
+            <button className="control" onClick={restoreExamples}>
+              <RotateCcw />Добавить примеры
             </button>
           </>
         )}
@@ -758,6 +661,8 @@ export default function Deck() {
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>
+          {saveError && <button className="control" onClick={retrySave}>Повторить</button>}
+          {saveError && <button className="control" onClick={reloadPanel}>Отменить изменения</button>}
           {conflict && <button className="control" onClick={reloadPanel}>Обновить панель</button>}
           <button aria-label="Закрыть уведомление" onClick={() => setNotice('')}>
             <X size={15} />
@@ -814,8 +719,14 @@ export default function Deck() {
                 key={draft.id}
                 initial={draft.cron}
                 enabled={draft.active}
+                onValidity={setCronOk}
                 onChange={value => setDraft(current => (current ? { ...current, cron: value } : current))}
-                onToggle={enabled => setDraft(current => (current ? { ...current, active: enabled } : current))}
+                onToggle={enabled => setDraft(current => (current ? {
+                  ...current,
+                  // Шаблон подставляется только по явному действию пользователя.
+                  cron: enabled && !current.cron.trim() ? CRON_TEMPLATE : current.cron,
+                  active: enabled,
+                } : current))}
               />
               <label className="ask">
                 <input type="checkbox" checked={draft.ask} onChange={e => setDraft({ ...draft, ask: e.target.checked })} />
@@ -847,3 +758,4 @@ export default function Deck() {
     </div>
   )
 }
+

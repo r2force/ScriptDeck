@@ -150,3 +150,124 @@ fn cmd_shell_runs_from_a_path_with_spaces() {
         result.stdout
     );
 }
+
+// F-05: `canonicalize()` returns a verbatim (`\\?\`) path. Passing it as
+// the working directory made cmd.exe fall back to C:\Windows ("UNC paths
+// are not supported"), so the script ran in the wrong folder.
+#[test]
+fn cmd_runs_in_the_configured_working_directory() {
+    let (root, mut button) = fixture("echo CWD=%CD%", 10);
+    button.shell = Shell::Cmd;
+    let expected = deck_core::plain_path(fs::canonicalize(root.path()).unwrap());
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(
+        !result.stdout.to_lowercase().contains("unc"),
+        "stdout: {}",
+        result.stdout
+    );
+    let printed = result
+        .stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("CWD="))
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    assert_eq!(
+        printed,
+        expected.display().to_string().to_lowercase(),
+        "cmd must start in the configured folder, stdout: {}",
+        result.stdout
+    );
+}
+
+// F-05 acceptance for PowerShell: `Get-Location` must not show a verbatim
+// path, which breaks relative paths in native tools.
+#[test]
+fn powershell_sees_a_plain_working_directory() {
+    let (root, button) = fixture("(Get-Location).Path", 10);
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(
+        !result.stdout.contains(r"\\?\"),
+        "stdout: {}",
+        result.stdout
+    );
+}
+
+// F-08: the process used to be started first and assigned to the Job
+// Object afterwards, so a descendant spawned immediately could escape the
+// job and survive the timeout. The child is now created suspended and
+// resumed only after assignment.
+#[test]
+fn a_descendant_started_at_launch_is_still_killed_by_the_timeout() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    // The descendant starts at once (~3 s later it would write the file),
+    // while the parent keeps running past its one-second timeout.
+    let command = "start \"\" /b cmd /c \"ping -n 4 127.0.0.1 >nul & echo leaked> escaped.txt\" & ping -n 9 127.0.0.1 >nul";
+    let button = ScriptButton {
+        id: Uuid::new_v4(),
+        name: "Immediate descendant".into(),
+        icon: 0,
+        color: 0,
+        shell: Shell::Cmd,
+        command: command.into(),
+        working_dir: ".".into(),
+        timeout_seconds: 1,
+        confirm: false,
+        cron: None,
+        enabled: true,
+    };
+    let started = Instant::now();
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert!(result.timed_out, "the run must time out");
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "took {:?}",
+        started.elapsed()
+    );
+    thread::sleep(Duration::from_secs(4));
+    assert!(
+        !root.path().join("escaped.txt").exists(),
+        "a descendant started at launch must die with the job"
+    );
+}
+
+// F-10: `powershell -File` returns 0 even when the last native command
+// failed, so a failing script used to look successful. The generated
+// script propagates $LASTEXITCODE.
+#[test]
+fn a_failing_native_command_makes_the_run_fail() {
+    let (root, button) = fixture("cmd /c exit 3", 10);
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(
+        result.exit_code,
+        Some(3),
+        "stdout: {} stderr: {}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(!result.timed_out && !result.cancelled);
+}
+
+// F-10: a long output must keep its last lines, where the outcome lives.
+#[test]
+fn long_output_keeps_the_last_lines() {
+    let (root, button) = fixture(
+        "1..40000 | ForEach-Object { \"line $_\" }; Write-Output 'THE-END'",
+        60,
+    );
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(result.output_truncated, "output must be reported truncated");
+    // PowerShell writes CRLF, so only the beginning of the first line is
+    // stable across versions.
+    assert!(result.stdout.starts_with("line 1"), "head lost");
+    assert!(
+        result.stdout.contains("THE-END"),
+        "the tail of the output must survive"
+    );
+}

@@ -9,7 +9,7 @@
 //! past its deadline. Output reading is additionally bounded by a
 //! documented grace period.
 
-use deck_core::{ScriptButton, Shell};
+use deck_core::{plain_path, ScriptButton, Shell};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -24,6 +24,8 @@ use std::sync::{
 use thiserror::Error;
 use uuid::Uuid;
 
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 #[cfg(windows)]
 use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(windows)]
@@ -41,8 +43,13 @@ const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// After a kill request, how long the direct child gets to exit.
 #[cfg(windows)]
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+/// Output keeps both ends: the first lines say what started, the last
+/// ones hold the outcome of a long build. The middle is dropped with a
+/// note instead of silently losing the tail.
 #[cfg(windows)]
-const OUTPUT_LIMIT: usize = 120 * 1024;
+const OUTPUT_HEAD: usize = 16 * 1024;
+#[cfg(windows)]
+const OUTPUT_TAIL: usize = 104 * 1024;
 
 #[derive(Debug, Error)]
 pub enum RunError {
@@ -104,8 +111,20 @@ impl RunManager {
     }
 
     pub fn run(&self, root: &Path, button: &ScriptButton) -> Result<RunOutput, RunError> {
+        self.run_with_cancel(root, button, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Same as [`RunManager::run`] with a cancellation flag owned by the
+    /// caller. The service dispatcher passes its own flag, so a STOP also
+    /// reaches a run that is still starting up (the per-run flag could
+    /// only be cancelled after the run was registered).
+    pub fn run_with_cancel(
+        &self,
+        root: &Path,
+        button: &ScriptButton,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<RunOutput, RunError> {
         let run_id = Uuid::new_v4();
-        let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut active = self
                 .active
@@ -156,10 +175,17 @@ fn run_windows(
 ) -> Result<RunOutput, RunError> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
+    // The process is created suspended and only resumed after it is in the
+    // job, so a child it spawns immediately is inside the job as well.
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
-    let root = root
-        .canonicalize()
-        .map_err(|e| RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}")))?;
+    // The shell must not receive a verbatim (`\\?\`) path: `cmd.exe`
+    // refuses it as a working directory and PowerShell shows it in
+    // `Get-Location`, which breaks relative paths in some tools.
+    let root =
+        plain_path(root.canonicalize().map_err(|e| {
+            RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}"))
+        })?);
     let workdir = resolve_workdir(&root, &button.working_dir)?;
     let ext = match button.shell {
         Shell::Powershell => "ps1",
@@ -234,7 +260,7 @@ fn run_windows(
     };
     command
         .current_dir(&workdir)
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -245,11 +271,16 @@ fn run_windows(
         .map_err(|e| RunError::Spawn(e.to_string()))?;
     let pid = child.id();
 
+    // Assignment happens before the process executes a single
+    // instruction, so a descendant spawned at startup cannot escape the
+    // job. Resuming is mandatory on both paths: a process that is never
+    // resumed would hang the run.
     // The job owns the tree: kill-on-close ends every descendant when
     // the run ends, and terminate kills the whole tree on timeout or
     // cancel. If assignment is refused (restricted environments), the
     // run still works; taskkill and the bounded read below take over.
-    let job = JobObject::assign(pid);
+    let job = JobObject::assign_handle(child.as_raw_handle() as _);
+    resume_process(child.as_raw_handle() as _);
     let mut stdout = Reader::spawn(child.stdout.take().expect("stdout was piped"));
     let mut stderr = Reader::spawn(child.stderr.take().expect("stderr was piped"));
     let limit = Duration::from_secs(button.timeout_seconds.max(1) as u64);
@@ -299,6 +330,9 @@ fn run_windows(
     })
 }
 
+// Used by the Windows-only process code below; other platforms still have to
+// pass `cargo clippy --all-targets -D warnings` (F-17).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn resolve_workdir(root: &Path, configured: &str) -> Result<PathBuf, RunError> {
     let configured = if configured.trim().is_empty() {
         "."
@@ -323,13 +357,16 @@ fn resolve_workdir(root: &Path, configured: &str) -> Result<PathBuf, RunError> {
             resolved.display()
         )));
     }
-    Ok(resolved)
+    // `canonicalize()` yields a verbatim path on Windows; the process is
+    // started with this directory, so it has to be the plain form.
+    Ok(plain_path(resolved))
 }
 
 /// Creates the script file exclusively: the caller's unique run id makes
 /// collisions impossible, and create_new turns any unexpected leftover
 /// into a clean preparation error instead of silently overwriting a
 /// file another run may still be reading.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
     if !path.parent().is_some_and(Path::exists) {
         return Err(RunError::Prepare("Каталог tmp приложения не создан".into()));
@@ -352,6 +389,15 @@ fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
             Shell::Cmd => file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n")?,
         }
         file.write_all(button.command.as_bytes())?;
+        if matches!(button.shell, Shell::Powershell) {
+            // `powershell -File` returns 0 when the script ends normally,
+            // even if the last native command failed. The epilogue turns a
+            // failing native exit code into the run's exit code, so the
+            // journal does not show «Успешно» for `cmd /c exit 3`.
+            file.write_all(
+                b"\r\nif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\r\n",
+            )?;
+        }
         file.flush()
     })();
     if let Err(e) = written {
@@ -437,6 +483,20 @@ fn lock_exclusive(file: &fs::File) -> Result<bool, String> {
     Err(error.to_string())
 }
 
+/// Resumes a process created with CREATE_SUSPENDED. `NtResumeProcess`
+/// resumes every thread of the process, which is what a suspended child
+/// started by `Command::spawn` needs.
+#[cfg(windows)]
+fn resume_process(process: windows_sys::Win32::Foundation::HANDLE) {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtResumeProcess(process_handle: windows_sys::Win32::Foundation::HANDLE) -> i32;
+    }
+    unsafe {
+        NtResumeProcess(process);
+    }
+}
+
 /// Windows Job Object with kill-on-close: every process assigned to the
 /// job (and their descendants) is terminated when the handle closes.
 #[cfg(windows)]
@@ -444,15 +504,15 @@ struct JobObject(windows_sys::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 impl JobObject {
-    fn assign(pid: u32) -> Option<JobObject> {
+    /// Assigns an already open process handle: the child handle from
+    /// `spawn()` is used instead of reopening the process by PID, which
+    /// could hit a recycled PID and fail for no reason.
+    fn assign_handle(process: windows_sys::Win32::Foundation::HANDLE) -> Option<JobObject> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
             SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
         };
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -471,13 +531,11 @@ impl JobObject {
                 CloseHandle(job);
                 return None;
             }
-            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
             if process.is_null() {
                 CloseHandle(job);
                 return None;
             }
             let assigned = AssignProcessToJobObject(job, process);
-            CloseHandle(process);
             if assigned == 0 {
                 CloseHandle(job);
                 return None;
@@ -504,13 +562,15 @@ impl Drop for JobObject {
     }
 }
 
-/// Kills the whole tree: the job first, taskkill /T as the fallback for
-/// the case where job assignment was refused.
+/// Kills the whole tree: the job owns every descendant, so taskkill is
+/// only the fallback for the case where job assignment was refused (it
+/// would otherwise start an extra process on every timeout and cancel).
 #[cfg(windows)]
 fn terminate_tree(child: &mut Child, pid: u32, job: &Option<JobObject>) {
     use std::os::windows::process::CommandExt;
     if let Some(job) = job {
         job.terminate();
+        return;
     }
     let system = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -554,29 +614,64 @@ fn wait_bounded(child: &mut Child) -> Result<Option<ExitStatus>, RunError> {
 struct Reader {
     handle: Option<JoinHandle<()>>,
     done: Arc<AtomicBool>,
-    buf: Arc<Mutex<Vec<u8>>>,
-    truncated: Arc<AtomicBool>,
+    capture: Arc<Mutex<Capture>>,
+}
+
+/// Bounded output buffer: `head` keeps the beginning, `tail` the end, and
+/// `skipped` counts the bytes dropped in between.
+#[cfg(windows)]
+#[derive(Default)]
+struct Capture {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    skipped: u64,
+}
+
+#[cfg(windows)]
+impl Capture {
+    fn push(&mut self, chunk: &[u8]) {
+        let mut rest = chunk;
+        if self.head.len() < OUTPUT_HEAD {
+            let take = (OUTPUT_HEAD - self.head.len()).min(rest.len());
+            self.head.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+        }
+        self.tail.extend(rest);
+        while self.tail.len() > OUTPUT_TAIL {
+            self.tail.pop_front();
+            self.skipped += 1;
+        }
+    }
+
+    fn text(&self) -> (String, bool) {
+        let mut bytes = self.head.clone();
+        if self.skipped > 0 {
+            bytes.extend_from_slice(
+                format!("\n… пропущено {} байт вывода …\n", self.skipped).as_bytes(),
+            );
+        }
+        bytes.extend(self.tail.iter().copied());
+        (
+            String::from_utf8_lossy(&bytes).into_owned(),
+            self.skipped > 0,
+        )
+    }
 }
 
 #[cfg(windows)]
 impl Reader {
     fn spawn<R: Read + Send + 'static>(mut reader: R) -> Reader {
         let done = Arc::new(AtomicBool::new(false));
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let truncated = Arc::new(AtomicBool::new(false));
-        let (thread_done, thread_buf, thread_flag) = (done.clone(), buf.clone(), truncated.clone());
+        let capture = Arc::new(Mutex::new(Capture::default()));
+        let (thread_done, thread_capture) = (done.clone(), capture.clone());
         let handle = thread::spawn(move || {
             let mut chunk = [0u8; 4096];
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
-                        let mut stored = thread_buf.lock().unwrap_or_else(|p| p.into_inner());
-                        let room = OUTPUT_LIMIT.saturating_sub(stored.len());
-                        stored.extend_from_slice(&chunk[..count.min(room)]);
-                        if count > room {
-                            thread_flag.store(true, Ordering::Relaxed);
-                        }
+                        let mut capture = thread_capture.lock().unwrap_or_else(|p| p.into_inner());
+                        capture.push(&chunk[..count]);
                     }
                 }
             }
@@ -585,8 +680,7 @@ impl Reader {
         Reader {
             handle: Some(handle),
             done,
-            buf,
-            truncated,
+            capture,
         }
     }
 
@@ -606,11 +700,8 @@ impl Reader {
         // If the grace expired the thread is still blocked on read;
         // returning the partial buffer keeps the run bounded. The job
         // kill above makes this path exceptional.
-        let stored = self.buf.lock().unwrap_or_else(|p| p.into_inner());
-        (
-            String::from_utf8_lossy(&stored).into_owned(),
-            self.truncated.load(Ordering::Relaxed),
-        )
+        let capture = self.capture.lock().unwrap_or_else(|p| p.into_inner());
+        capture.text()
     }
 }
 
@@ -668,6 +759,27 @@ mod tests {
         drop(held);
         // Release (or process death) makes a retry possible.
         RunLock::acquire(dir.path(), button).unwrap();
+    }
+
+    /// F-10: the tail of a long output is what names the failure; the old
+    /// buffer kept the head and threw the rest away.
+    #[cfg(windows)]
+    #[test]
+    fn capture_keeps_the_head_and_the_tail_of_long_output() {
+        let mut capture = Capture::default();
+        capture.push(&vec![b'a'; OUTPUT_HEAD]);
+        capture.push(&vec![b'm'; 200 * 1024]);
+        capture.push(b"LAST-LINE");
+        let (text, truncated) = capture.text();
+        assert!(truncated, "middle bytes must be reported as dropped");
+        assert!(text.starts_with("aaa"));
+        assert!(text.contains("пропущено"), "{text}");
+        assert!(text.ends_with("LAST-LINE"), "tail lost: {}", &text[..80]);
+        assert!(
+            text.len() <= OUTPUT_HEAD + OUTPUT_TAIL + 100,
+            "buffer must stay bounded, got {}",
+            text.len()
+        );
     }
 
     #[test]

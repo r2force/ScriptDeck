@@ -34,7 +34,10 @@ export type Deck = {
 // Encrypted journal row. By design it carries no command text and no
 // stdout/stderr (AGENTS.md, plan R9).
 export type RunSummary = {
-  runId: string
+  // The wire field is `id`: with `rename_all = "camelCase"` serde maps
+  // `RunSummary.id` to `id`, not to `runId`. The contract test
+  // (ipc.contract.test.ts) compares both sides field by field.
+  id: string
   buttonId: string
   buttonName: string
   shell: string
@@ -82,12 +85,22 @@ export const getDeck = () => invoke<Deck>('get_deck')
 
 export const putDeck = (deck: Deck) => invoke<number>('put_deck', { deck })
 
+// One page of the journal plus rows the store could not decode (a lost
+// key, a damaged payload): the UI reports the count instead of showing an
+// unexplained empty journal.
+export type JournalPage = {
+  rows: RunSummary[]
+  skipped: number
+}
+
 // May reject when the encrypted store is unavailable; callers fall
 // back to an empty journal instead of breaking the panel.
-export const getRuns = () => invoke<RunSummary[]>('get_runs')
+export const getRuns = () => invoke<JournalPage>('get_runs')
 
-export const runButton = (buttonId: string) =>
-  invoke<RunOutput>('run_button', { buttonId })
+// `expectedRevision` — ревизия, которую видит пользователь. Бэкенд сверяет её
+// с файлом и отказывает, если запускается не та версия команды.
+export const runButton = (buttonId: string, expectedRevision?: number) =>
+  invoke<RunOutput>('run_button', { buttonId, expectedRevision })
 
 export const cancelButton = (buttonId: string) =>
   invoke<boolean>('cancel_button', { buttonId })

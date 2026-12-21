@@ -1,7 +1,56 @@
 # Security policy
 
-The Rust/Tauri migration is in progress; no production-ready release is currently declared. Please do not use the demo frontend to execute untrusted scripts. Scripts, when implemented, are intended to run as the logged-in user and will not be sandboxed.
+ScriptDeck runs commands the user saved on their own machine. Nothing is
+sandboxed, virtualised or filtered: a saved command can do anything the account
+that runs it can do. Treat every button as a shortcut you would have typed in a
+terminal yourself.
 
-Report vulnerabilities through GitHub Security Advisories (private vulnerability reporting) for `r2force/ScriptDeck`; do not disclose exploit details in public issues. Include the affected commit, reproducible steps, impact and any proof of concept. Maintainers should acknowledge reports within three business days when possible.
+## Who runs what
 
-Until a native runner is implemented, this repository makes no claim that script execution, process isolation, log redaction, installer or release artifact security has been validated. Before shipping, review all Rust dependencies, generate complete third-party notices, test IPC capability boundaries, and perform Windows clean-VM acceptance.
+| Actor | Account | Executes |
+|---|---|---|
+| Panel (`ScriptDeck.exe`, manual run) | the logged-in user, no elevation | the saved command through PowerShell or `cmd` |
+| Service (`ScriptDeck.exe --service`, cron) | virtual account `NT SERVICE\ScriptDeck` | the same command, from the same `deck.json` |
+| Installer / uninstaller (`--install-service`, `--uninstall-service`) | the administrator after UAC | `sc.exe`, `icacls` and a copy of the binary |
+
+Consequences worth spelling out:
+
+- A command that works manually may fail under the service (different profile,
+  no mapped drives, no user environment). Fix the command, do not grant the
+  service more rights.
+- The service token is restricted to `SeChangeNotifyPrivilege` and
+  `SeCreateGlobalPrivilege`: no `SeImpersonatePrivilege`, no interactive logon,
+  so a compromised script cannot escalate to `SYSTEM` through the usual token
+  tricks.
+- The panel and the service read the same panel file. Whoever can write
+  `config/deck.json` decides what the *service* will execute on its next
+  schedule. Directory permissions are the real boundary here, not the app.
+
+## What is *not* protected
+
+- Command output, command text and arguments are not written to the permanent
+  journal; the journal keeps metadata only. The AES layer around the journal
+  database is obfuscation: its key lives next to the database in the same
+  directory, so anyone who can read the directory can read the journal.
+- The WebView2 UI trusts the Rust commands, which trust `deck.json`. Validation
+  re-runs in Rust (size limits, cron syntax, button ids), but there is no
+  signature and no provenance: a modified panel file is not detected.
+- `deck.json` and `tmp/` are user-writable by design. A local attacker with the
+  same account does not need ScriptDeck to run code.
+- Release artifacts are not signed; there is no code-signing certificate and no
+  reproducible build. Verify `SHA256SUMS` from the workflow artifact and the
+  git tag before running a build.
+- Fixed-version WebView2 runtime bundling and clean-VM acceptance are not
+  finished. See `plan/rust/SERVICE-SECURITY.md` for the accepted model and the
+  remaining checklist.
+
+## Reporting a vulnerability
+
+Report through GitHub Security Advisories (private vulnerability reporting) for
+`r2force/ScriptDeck`; do not disclose exploit details in public issues. Include
+the affected commit, reproducible steps, impact and a proof of concept.
+Maintainers should acknowledge reports within three business days when possible.
+
+Out of scope: scripts the user wrote or imported, damage caused by running them,
+and anything that requires an attacker to already control the user's account or
+the panel directory.
