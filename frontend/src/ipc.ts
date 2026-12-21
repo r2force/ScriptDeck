@@ -19,7 +19,12 @@ export type BackendButton = {
 }
 
 export type Deck = {
+  // `version` is the schema version, `revision` is the data revision the
+  // backend compares on save. Sending a stale revision (or omitting it, which
+  // serde would default to 0) makes every save fail with "changed in another
+  // window", so both travel with the panel.
   version: number
+  revision: number
   columns: number
   rows: number
   buttonSize: number
