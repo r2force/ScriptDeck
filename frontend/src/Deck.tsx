@@ -483,6 +483,27 @@ export default function Deck() {
     cancelButton(log.nativeId).catch(() => { /* the run reports its own final state */ })
   }
 
+  // «Примеры» дополняют панель, а не заменяют её: раньше одно нажатие
+  // стирало все кнопки пользователя и раскладку.
+  function restoreExamples() {
+    const have = new Set(items.map(item => item.name))
+    const missing = initial
+      .filter(example => !have.has(example.name))
+      .map((example, index) => ({
+        ...example,
+        id: Date.now() + index,
+        nativeId: nativeApp ? crypto.randomUUID() : undefined,
+        active: false,
+      }))
+    if (!missing.length) {
+      setNotice('Все примеры уже на панели.')
+      return
+    }
+    const next = [...items, ...missing].slice(0, 64)
+    setItems(next)
+    setNotice(`Добавлено примеров: ${next.length - items.length}. Существующие кнопки не изменились.`)
+  }
+
   function update(item: Item) {
     setItems(items.some(i => i.id === item.id) ? items.map(i => (i.id === item.id ? item : i)) : [...items, item])
     close()
@@ -737,20 +758,8 @@ export default function Deck() {
                 ? 'Без запущенной службы cron-расписания не выполняются. Ручной запуск — от текущего пользователя.'
                 : 'Демо-режим: команды не исполняются, настройки хранятся в браузере.'}
             </div>
-            <button
-              className="control"
-              onClick={() => {
-                if (confirm('Восстановить примеры и удалить изменения?')) {
-                  setItems(initial.map(item => ({ ...item, nativeId: nativeApp ? crypto.randomUUID() : undefined, active: false })))
-                  setJournal(demoJournal)
-                  setLastRun(null)
-                  columns(4)
-                  setRows(2)
-                  setButtonSize(100)
-                }
-              }}
-            >
-              <RotateCcw />Восстановить примеры
+            <button className="control" onClick={restoreExamples}>
+              <RotateCcw />Добавить примеры
             </button>
           </>
         )}

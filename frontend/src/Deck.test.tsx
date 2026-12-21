@@ -156,6 +156,22 @@ describe('run without modal windows',()=>{
   })
 })
 
+describe('examples',()=>{
+  it('adds the missing examples without touching the user buttons',async()=>{
+    await mount()
+    await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
+    await userEvent.type(screen.getByLabelText('Название'),'Моя кнопка')
+    await userEvent.type(screen.getByLabelText('Команда'),'Write-Output mine')
+    await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
+    expect(await screen.findByText('Моя кнопка')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button',{name:'Настройки'}))
+    await userEvent.click(screen.getByRole('button',{name:/Добавить примеры/}))
+    await userEvent.click(screen.getByRole('button',{name:'Панель'}))
+    expect(await screen.findByText('Моя кнопка')).toBeInTheDocument()
+    expect(await screen.findByText('Все примеры уже на панели.')).toBeInTheDocument()
+  })
+})
+
 describe('debounced save',()=>{
   it('coalesces rapid panel edits into a single put_deck call',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
