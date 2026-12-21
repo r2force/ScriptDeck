@@ -10,6 +10,10 @@ import '@testing-library/jest-dom/vitest'
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+// delay:null — ввод без искусственных пауз: длинные значения в нескольких
+// полях иначе не успевают в лимит теста на медленном Windows-раннере.
+const ui=userEvent.setup({delay:null})
+
 const invokeMock=vi.fn()
 vi.mock('@tauri-apps/api/core',()=>({invoke:(...args:unknown[])=>invokeMock(...args)}))
 vi.mock('@tauri-apps/plugin-dialog',()=>({open:vi.fn()}))
@@ -77,10 +81,10 @@ async function mountNative(){
 }
 
 async function createButton(name:string,command:string){
-  await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
-  await userEvent.type(screen.getByLabelText('Название'),name)
-  await userEvent.type(screen.getByLabelText('Команда'),command)
-  await userEvent.click(screen.getByRole('button',{name:'Сохранить'}))
+  await ui.click(screen.getByRole('button',{name:/Новая кнопка/}))
+  await ui.type(screen.getByLabelText('Название'),name)
+  await ui.type(screen.getByLabelText('Команда'),command)
+  await ui.click(screen.getByRole('button',{name:'Сохранить'}))
 }
 
 const putDecks=()=>invokeMock.mock.calls.filter(call=>call[0]==='put_deck').map(call=>(call[1] as {deck:WireDeck}).deck)
@@ -123,7 +127,7 @@ describe('сохранение панели по ревизии',()=>{
     await waitFor(()=>expect(fake.get().buttons).toHaveLength(1))
     expect(putDecks()[0]).toMatchObject({version:1,revision:7})
 
-    await userEvent.click(screen.getByRole('button',{name:'Настроить'}))
+    await ui.click(screen.getByRole('button',{name:'Настроить'}))
     fireEvent.change(screen.getByLabelText('Столбцов'),{target:{value:'5'}})
     await waitFor(()=>expect(fake.get().columns).toBe(5))
     const second=putDecks().at(-1)!
@@ -150,7 +154,7 @@ describe('сохранение панели по ревизии',()=>{
     await waitFor(()=>expect(fake.get().buttons).toHaveLength(1))
     const firstId=fake.get().buttons[0].id
 
-    await userEvent.click(screen.getByRole('button',{name:'Настроить'}))
+    await ui.click(screen.getByRole('button',{name:'Настроить'}))
     fireEvent.change(screen.getByLabelText('Столбцов'),{target:{value:'3'}})
     await waitFor(()=>expect(fake.get().columns).toBe(3))
     expect(fake.get().buttons[0].id).toBe(firstId)
@@ -165,7 +169,7 @@ describe('сохранение панели по ревизии',()=>{
     await waitFor(()=>expect(fake.get().buttons).toHaveLength(1))
 
     const pad=(await screen.findAllByText('Ручная кнопка'))[0].closest('button') as HTMLElement
-    await userEvent.click(pad)
+    await ui.click(pad)
     await waitFor(()=>expect(invokeMock.mock.calls.some(call=>call[0]==='run_button')).toBe(true))
     const runCall=invokeMock.mock.calls.find(call=>call[0]==='run_button')!
     expect((runCall[1] as {buttonId:string}).buttonId).toBe(fake.get().buttons[0].id)
@@ -186,7 +190,7 @@ describe('сохранение панели по ревизии',()=>{
     expect(await screen.findByText(/Панель изменена в другом окне/)).toBeInTheDocument()
     expect(fake.get().buttons.some(button=>button.name==='Моя кнопка')).toBe(false)
 
-    await userEvent.click(screen.getByRole('button',{name:'Обновить панель'}))
+    await ui.click(screen.getByRole('button',{name:'Обновить панель'}))
     expect(await screen.findByText('Из другого окна')).toBeInTheDocument()
     expect(screen.queryByText(/Панель изменена в другом окне/)).not.toBeInTheDocument()
   })
