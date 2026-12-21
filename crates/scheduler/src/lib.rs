@@ -346,7 +346,7 @@ impl Scheduler {
             let changed = self
                 .next
                 .get(&button.id)
-                .map_or(true, |(source, _)| source != &button.cron);
+                .is_none_or(|(source, _)| source != &button.cron);
             if changed {
                 if let Some(next) = expression.next_after(now) {
                     self.next.insert(button.id, (button.cron.clone(), next));
@@ -366,7 +366,7 @@ impl Scheduler {
                 && self
                     .last_dispatched
                     .get(&button.id)
-                    .map_or(true, |last| *last != slot)
+                    .is_none_or(|last| *last != slot)
             {
                 due.push(button.id);
                 self.last_dispatched.insert(button.id, slot);

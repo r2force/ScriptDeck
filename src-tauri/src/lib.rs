@@ -190,9 +190,7 @@ pub fn append_log(path: &std::path::Path, message: &str) -> std::io::Result<()> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let full = std::fs::metadata(path)
-        .map(|m| m.len() >= LOG_LIMIT)
-        .unwrap_or(false);
+    let full = std::fs::metadata(path).is_ok_and(|meta| meta.len() >= LOG_LIMIT);
     if full {
         let previous = path.with_extension("log.1");
         let _ = std::fs::remove_file(&previous);
