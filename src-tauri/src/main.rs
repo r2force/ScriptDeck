@@ -16,14 +16,26 @@ struct AppState {
 
 #[tauri::command]
 fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> {
-    load_deck(&state.paths.deck_file())
+    load_deck(&state.paths.deck_file()).map_err(|error| {
+        log_app(&state.paths, &format!("deck load failed: {error}"));
+        error
+    })
 }
 
 /// Persists the panel, checking the expected revision and returning the
 /// new one so the UI can confirm what was actually written.
 #[tauri::command]
 fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<u64, String> {
-    save_deck(&state.paths.deck_file(), &deck)
+    match save_deck(&state.paths.deck_file(), &deck) {
+        Ok(revision) => {
+            log_app(&state.paths, &format!("deck saved, revision {revision}"));
+            Ok(revision)
+        }
+        Err(error) => {
+            log_app(&state.paths, &format!("deck save failed: {error}"));
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -64,13 +76,37 @@ async fn run_button(
     let root = state.paths.root.clone();
     let button_meta = button.clone();
     let manager = app.state::<Arc<RunManager>>().inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    log_app(&state.paths, &format!("run requested: {}", button_meta.name));
+    let result = match tauri::async_runtime::spawn_blocking(move || {
         manager.run(&root, &button).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Ошибка рабочего потока: {e}"))??;
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            log_app(&state.paths, &format!("run failed: {}: {error}", button_meta.name));
+            return Err(error);
+        }
+        Err(error) => {
+            let message = format!("Ошибка рабочего потока: {error}");
+            log_app(&state.paths, &format!("run failed: {}: {message}", button_meta.name));
+            return Err(message);
+        }
+    };
     // The journal keeps only the encrypted summary; stdout/stderr stay
-    // in the response for the current window.
+    // in the response for the current window. The log gets neither the
+    // command text nor the output — only the outcome (AGENTS.md).
+    log_app(
+        &state.paths,
+        &format!(
+            "run finished: {} — exit {:?}, {} ms, cancelled {}, timed out {}",
+            button_meta.name,
+            result.exit_code,
+            result.duration_ms,
+            result.cancelled,
+            result.timed_out
+        ),
+    );
     if let Ok(history) = &state.history {
         let summary = run_summary(&result, &button_meta.name, "Вручную", button_meta.shell);
         if let Err(error) = history.record(&summary) {
@@ -82,7 +118,10 @@ async fn run_button(
 
 #[tauri::command]
 fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
-    app.state::<Arc<RunManager>>().cancel(button_id)
+    let cancelled = app.state::<Arc<RunManager>>().cancel(button_id);
+    let state = app.state::<AppState>();
+    log_app(&state.paths, &format!("cancel requested: {button_id}"));
+    cancelled
 }
 
 #[tauri::command]
@@ -92,12 +131,47 @@ fn service_status() -> windows_service::Status {
 
 #[tauri::command]
 fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    windows_service::request_elevation(&state.paths.root, true)
+    log_app(&state.paths, "service install requested");
+    windows_service::request_elevation(&state.paths.root, true).map_err(|error| {
+        log_app(&state.paths, &format!("service install elevation failed: {error}"));
+        error
+    })
 }
 
 #[tauri::command]
 fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    windows_service::request_elevation(&state.paths.root, false)
+    log_app(&state.paths, "service uninstall requested");
+    windows_service::request_elevation(&state.paths.root, false).map_err(|error| {
+        log_app(&state.paths, &format!("service uninstall elevation failed: {error}"));
+        error
+    })
+}
+
+/// Windows 11 paints the native title bar with the application
+/// palette, so the caption and its minimize/maximize/close controls
+/// match the dark UI. Windows 10 does not know these attributes,
+/// ignores the calls and keeps the system caption.
+#[cfg(windows)]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+}
+
+#[cfg(windows)]
+fn style_titlebar(window: &tauri::WebviewWindow) {
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+    const DWMWA_BORDER_COLOR: u32 = 39;
+    let Ok(hwnd) = window.hwnd() else { return };
+    // COLORREF is 0x00BBGGRR: rail #16171d, text #f4f5f8, border #26282f.
+    let caption: u32 = 0x001d1716;
+    let text: u32 = 0x00f8f5f4;
+    let border: u32 = 0x002f2826;
+    unsafe {
+        DwmSetWindowAttribute(hwnd as isize, DWMWA_CAPTION_COLOR, &caption, 4);
+        DwmSetWindowAttribute(hwnd as isize, DWMWA_TEXT_COLOR, &text, 4);
+        DwmSetWindowAttribute(hwnd as isize, DWMWA_BORDER_COLOR, &border, 4);
+    }
 }
 
 fn log_app(paths: &PortablePaths, message: &str) {
@@ -129,9 +203,27 @@ fn main() {
                 .windows(2)
                 .find(|pair| pair[0] == "--root")
                 .map(|pair| std::path::PathBuf::from(&pair[1]));
-            let result = root
-                .ok_or_else(|| "Не указан каталог данных приложения".to_owned())
-                .and_then(|root| windows_service::elevated_action(install, &root));
+            let op = if install {
+                "install-service"
+            } else {
+                "uninstall-service"
+            };
+            let result = match &root {
+                Some(root) => windows_service::elevated_action(install, root),
+                None => Err("Не указан каталог данных приложения".to_owned()),
+            };
+            // The elevated helper only shows a message box, so its
+            // outcome is also appended to the app log: the text must be
+            // copyable from log/app.log (user complaint 6).
+            if let Ok(exe) = std::env::current_exe() {
+                if let Ok(paths) = PortablePaths::beside(&exe) {
+                    let outcome = match &result {
+                        Ok(()) => "ok".to_owned(),
+                        Err(error) => error.clone(),
+                    };
+                    log_app(&paths, &format!("elevated {op}: {outcome}"));
+                }
+            }
             windows_service::report_elevated_result(&result);
             if result.is_err() {
                 std::process::exit(1);
@@ -181,6 +273,8 @@ fn main() {
                 .get_webview_window("main")
                 .ok_or("main window missing")?;
             window.set_title("ScriptDeck")?;
+            #[cfg(windows)]
+            style_titlebar(&window);
             Ok(())
         })
         .run(tauri::generate_context!())

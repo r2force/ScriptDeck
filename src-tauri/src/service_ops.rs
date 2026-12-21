@@ -64,7 +64,7 @@ impl ServiceState {
         }
     }
 
-    fn from_sc_code(code: u8) -> Option<Self> {
+    pub fn from_sc_code(code: u8) -> Option<Self> {
         match code {
             1 => Some(Self::Stopped),
             2 => Some(Self::StartPending),
@@ -120,6 +120,15 @@ pub struct ToolOutput {
 /// Injectable replacement for spawning `sc.exe`/`icacls.exe`.
 pub trait Tool {
     fn run(&self, program: &str, args: &[String]) -> Result<ToolOutput, String>;
+
+    /// Current service state. The default reads `sc.exe query`, whose
+    /// text is localized (a Russian Windows prints «СОСТОЯНИЕ», not
+    /// "STATE"); production overrides this with the service control
+    /// manager API, tests keep the scripted text output.
+    fn query_state(&self) -> Result<ServiceState, String> {
+        let output = self.run("sc.exe", &["query".to_string(), SERVICE_NAME.to_string()])?;
+        parse_sc_query(&output)
+    }
 }
 
 /// Interprets `sc.exe query` output. A missing service (FAILED 1060)
@@ -164,8 +173,7 @@ fn first_line(text: &str) -> Option<String> {
 }
 
 pub fn query_state<T: Tool>(tool: &T) -> Result<ServiceState, String> {
-    let output = tool.run("sc.exe", &["query".to_string(), SERVICE_NAME.to_string()])?;
-    parse_sc_query(&output)
+    tool.query_state()
 }
 
 pub fn status_with<T: Tool>(tool: &T) -> Status {

@@ -60,6 +60,57 @@ impl Tool for RealTool {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
+
+    /// Production never parses `sc.exe` console text: it is localized
+    /// (Russian Windows prints «СОСТОЯНИЕ» instead of "STATE", which
+    /// used to fail the install with "нет строки STATE"). The service
+    /// control manager API returns the same numeric state codes.
+    fn query_state(&self) -> Result<service_ops::ServiceState, String> {
+        query_state_api()
+    }
+}
+
+/// Asks SCM directly. `ERROR_SERVICE_NOT_FOUND` (1060, the same code
+/// `sc.exe query` reports) means the service is absent — an error
+/// querying is still an error, never `Missing`.
+fn query_state_api() -> Result<service_ops::ServiceState, String> {
+    use crate::service_ops::ServiceState;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusW,
+        SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_STATUS,
+    };
+
+    const ERROR_SERVICE_NOT_FOUND: u32 = 1060;
+
+    unsafe {
+        let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return Err(format!("OpenSCManagerW failed: {}", GetLastError()));
+        }
+        let name: Vec<u16> = SERVICE_NAME.encode_utf16().chain(Some(0)).collect();
+        let service = OpenServiceW(manager, name.as_ptr(), SERVICE_QUERY_STATUS);
+        if service.is_null() {
+            let error = GetLastError();
+            CloseServiceHandle(manager);
+            return if error == ERROR_SERVICE_NOT_FOUND {
+                Ok(ServiceState::Missing)
+            } else {
+                Err(format!("OpenServiceW failed: {error}"))
+            };
+        }
+        let mut status: SERVICE_STATUS = std::mem::zeroed();
+        let ok = QueryServiceStatusW(service, &mut status);
+        let error = GetLastError();
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
+        if ok == 0 {
+            return Err(format!("QueryServiceStatusW failed: {error}"));
+        }
+        ServiceState::from_sc_code(status.dwCurrentState as u8).ok_or_else(|| {
+            format!("Неизвестный код состояния службы: {}", status.dwCurrentState)
+        })
+    }
 }
 
 pub fn status() -> Status {

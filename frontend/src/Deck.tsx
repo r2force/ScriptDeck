@@ -689,7 +689,14 @@ export default function Deck() {
         )}
       </div>
 
-      {notice && <button className="notice" onClick={() => setNotice('')}>{notice}</button>}
+      {notice && (
+        <div className="notice" role="status">
+          <span>{notice}</span>
+          <button aria-label="Закрыть уведомление" onClick={() => setNotice('')}>
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       {draft && (
         <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) close() }}>

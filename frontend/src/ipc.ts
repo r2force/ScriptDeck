@@ -68,8 +68,10 @@ export type ServiceStatus = {
 export const shellFromBackend = (shell: string): Shell =>
   shell.toLowerCase() === 'cmd' ? 'cmd' : 'PowerShell'
 
+// Rust deserializes Shell with rename_all = "lowercase": the wire
+// values are exactly 'powershell' | 'cmd'.
 export const shellToBackend = (shell: Shell): string =>
-  shell === 'cmd' ? 'Cmd' : 'Powershell'
+  shell === 'cmd' ? 'cmd' : 'powershell'
 
 export const getDeck = () => invoke<Deck>('get_deck')
 
