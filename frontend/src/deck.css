@@ -7,3 +7,12 @@
 @media(max-width:565px){.topline:has(.gold) h1{width:calc(100% - 36px)}.topline .control{flex:1;margin-top:7px}.entry{grid-template-columns:1fr 85px 13px}.entry span:nth-child(3){display:none}.entry .result{font-size:11px;padding:4px 7px}.padFace strong{font-size:13px}.deck h2{font-size:17px}.logTitle button{font-size:12px}.dialog{padding:17px}.pair{gap:7px}.padFace span{gap:4px}.pref .control{margin-left:0}}
 
 .notice{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:50;max-width:min(720px,92vw);max-height:35vh;overflow:auto;white-space:pre-wrap;text-align:left;padding:12px 18px;color:#e9edf2;background:#20252d;border:1px solid #62e5bd;border-radius:10px;box-shadow:0 8px 30px #0008;font:13px ui-monospace,Consolas,monospace}
+
+/* Поле расписания: подсветка корректного и ошибочного cron-выражения. */
+.cronField{display:flex;flex-direction:column;gap:2px;min-width:0}
+.deck .cronInput.valid,.dialog .cronInput.valid{border-color:#60d9a4;box-shadow:0 0 0 2px #60d9a433}
+.deck .cronInput.invalid,.dialog .cronInput.invalid{border-color:#ff858a;box-shadow:0 0 0 2px #ff858a33}
+.deck .cronState{margin:4px 0 0;font-size:12px;line-height:1.45}
+.deck .cronState.valid{color:#60d9a4}
+.deck .cronState.invalid{color:#ff858a}
+.deck .formError{margin:10px 0 0;padding:10px 12px;border-radius:10px;background:#392429;color:#ff9aa0;font-size:13px;line-height:1.45}

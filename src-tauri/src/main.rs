@@ -3,21 +3,50 @@ use chrono::Local;
 use deck_core::{load_deck, save_deck, Deck, PortablePaths, RunRecord};
 use deck_runner::{RunManager, RunOutput};
 use deck_scheduler::CronExpression;
+use serde::Serialize;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 use scriptdeck::windows_service;
 
-struct AppState { paths: PortablePaths, runs: Mutex<Vec<RunRecord>> }
+struct AppState { paths: PortablePaths, runs: Mutex<Vec<RunRecord>>, save: Mutex<()> }
+
+/// Ревизия записи вычисляется по содержимому файла, поэтому её видят все окна процесса.
+/// Версию схемы (`Deck::version`) с ревизией не смешиваем.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeckState { revision: String, deck: Deck }
+
+fn deck_revision(path: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            format!("{:016x}", hasher.finish())
+        }
+        Err(_) => "absent".to_owned(),
+    }
+}
 
 #[tauri::command]
-fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> { load_deck(&state.paths.deck_file()) }
+fn get_deck(state: tauri::State<'_, AppState>) -> Result<DeckState, String> {
+    let path = state.paths.deck_file();
+    let revision = deck_revision(&path);
+    Ok(DeckState { revision, deck: load_deck(&path)? })
+}
+
 #[tauri::command]
-fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<(), String> {
-    for button in &deck.buttons {
-        if let Some(cron) = button.cron.as_deref() { CronExpression::parse(cron).map_err(|e| format!("{}: {e}", button.name))?; }
+fn put_deck(state: tauri::State<'_, AppState>, deck: Deck, expected_revision: Option<String>) -> Result<String, String> {
+    let path = state.paths.deck_file();
+    let _guard = state.save.lock().map_err(|error| format!("Не удалось захватить запись панели: {error}"))?;
+    let current = deck_revision(&path);
+    if let Some(expected) = expected_revision.as_deref() {
+        if expected != current { return Err(format!("conflict:{current}")); }
     }
-    save_deck(&state.paths.deck_file(), &deck)
+    save_deck(&path, &deck)?;
+    Ok(deck_revision(&path))
 }
 #[tauri::command]
 fn get_runs(state: tauri::State<'_, AppState>) -> Vec<RunRecord> { state.runs.lock().map(|r| r.clone()).unwrap_or_default() }
@@ -30,7 +59,7 @@ fn preview_cron(expression: String, count: usize) -> Result<Vec<String>, String>
 async fn run_button(app: AppHandle, state: tauri::State<'_, AppState>, button_id: Uuid) -> Result<RunOutput, String> {
     let deck = load_deck(&state.paths.deck_file())?;
     let button = deck.buttons.into_iter().find(|b| b.id == button_id).ok_or_else(|| "Кнопка не найдена в сохранённой панели".to_owned())?;
-    if !button.enabled { return Err("Кнопка выключена".into()); }
+    // `enabled` управляет только планировщиком: ручной запуск доступен всегда.
     let root = state.paths.root.clone();
     let button_meta = button.clone();
     let manager = app.state::<Arc<RunManager>>().inner().clone();
@@ -71,7 +100,7 @@ fn main() {
         let args: Vec<String> = std::env::args().collect();
         if args.iter().any(|arg| arg == "--service") {
             if let Err(error) = windows_service::run_service() {
-                windows_service::report_elevated_result(&Err(error));
+                windows_service::log_service_error(&error);
                 std::process::exit(2);
             }
             return;
@@ -90,7 +119,7 @@ fn main() {
     let paths = PortablePaths::beside(&exe).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(2) });
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { paths, runs: Mutex::new(Vec::new()) })
+        .manage(AppState { paths, runs: Mutex::new(Vec::new()), save: Mutex::new(()) })
         .manage(Arc::new(RunManager::default()))
         .invoke_handler(tauri::generate_handler![get_deck, put_deck, get_runs, preview_cron, run_button, cancel_button, service_status, install_service, uninstall_service])
         .setup(move |app| {
