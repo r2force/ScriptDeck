@@ -67,8 +67,18 @@ async fn run_button(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     button_id: Uuid,
+    expected_revision: Option<u64>,
 ) -> Result<RunOutput, String> {
     let deck = load_deck(&state.paths.deck_file())?;
+    // `expected_revision` — ревизия, которую видит окно. Запускать кнопку из
+    // другой версии панели нельзя: исполнилась бы не та команда, что на экране.
+    if let Some(expected) = expected_revision {
+        if deck.revision != expected {
+            return Err(
+                "Панель изменилась после последнего сохранения; повторите запуск".to_owned(),
+            );
+        }
+    }
     let button = deck
         .buttons
         .into_iter()

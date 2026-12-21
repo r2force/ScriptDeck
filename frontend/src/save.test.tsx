@@ -177,6 +177,65 @@ describe('сохранение панели по ревизии',()=>{
     expect(screen.queryByText(/Кнопка не найдена/)).not.toBeInTheDocument()
   })
 
+  it('запускает кнопку только после подтверждения записи',async()=>{
+    const fake=backend()
+    invokeMock.mockImplementation(fake.invoke)
+    await mountNative()
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('get_deck'))
+    await createButton('Медленная запись','Write-Output slow')
+    await waitFor(()=>expect(fake.get().buttons).toHaveLength(1))
+    // Правка, запись которой задерживается: запуск не должен опередить её.
+    invokeMock.mockClear()
+    const realPut=fake.invoke
+    let release:(value:unknown)=>void=()=>{}
+    invokeMock.mockImplementation((cmd:string,args?:{deck?:WireDeck;buttonId?:string})=>{
+      if(cmd==='put_deck')return new Promise(resolve=>{release=()=>resolve(realPut(cmd,args))})
+      return realPut(cmd,args)
+    })
+    await ui.click(screen.getByRole('button',{name:'Настроить'}))
+    fireEvent.change(screen.getByLabelText('Столбцов'),{target:{value:'5'}})
+    await waitFor(()=>expect(invokeMock.mock.calls.some(call=>call[0]==='put_deck')).toBe(true))
+    // Выходим из режима правки: в нём клик по кнопке открывает диалог.
+    await ui.click(screen.getByRole('button',{name:'Готово'}))
+    const pad=(await screen.findAllByText('Медленная запись'))[0].closest('button') as HTMLElement
+    await ui.click(pad)
+    await new Promise(resolve=>setTimeout(resolve,150))
+    expect(invokeMock.mock.calls.some(call=>call[0]==='run_button')).toBe(false)
+    release(undefined)
+    await waitFor(()=>expect(invokeMock.mock.calls.some(call=>call[0]==='run_button')).toBe(true))
+    const runCall=invokeMock.mock.calls.find(call=>call[0]==='run_button')!
+    expect((runCall[1] as {expectedRevision:number}).expectedRevision).toBe(fake.get().revision)
+  })
+
+  it('не запускает кнопку, если запись отклонена, и разрешает после «Повторить»',async()=>{
+    const fake=backend()
+    invokeMock.mockImplementation(fake.invoke)
+    await mountNative()
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('get_deck'))
+    await createButton('Отказ записи','Write-Output nope')
+    await waitFor(()=>expect(fake.get().buttons).toHaveLength(1))
+    // Диск недоступен: следующая запись падает.
+    let fail=true
+    invokeMock.mockImplementation((cmd:string,args?:{deck?:WireDeck;buttonId?:string})=>{
+      if(cmd==='put_deck'&&fail)return Promise.reject('Не удалось записать временный файл: занято')
+      return fake.invoke(cmd,args)
+    })
+    await ui.click(screen.getByRole('button',{name:'Настроить'}))
+    fireEvent.change(screen.getByLabelText('Столбцов'),{target:{value:'3'}})
+    await waitFor(()=>expect(screen.getByText(/Не удалось сохранить панель/)).toBeInTheDocument())
+    await ui.click(screen.getByRole('button',{name:'Готово'}))
+    const pad=(await screen.findAllByText('Отказ записи'))[0].closest('button') as HTMLElement
+    await ui.click(pad)
+    expect(await screen.findByText(/запуск отменён/)).toBeInTheDocument()
+    expect(invokeMock.mock.calls.some(call=>call[0]==='run_button')).toBe(false)
+    // «Повторить» и повторный запуск проходят.
+    fail=false
+    await ui.click(screen.getByRole('button',{name:'Повторить'}))
+    await waitFor(()=>expect(fake.get().columns).toBe(3))
+    await ui.click(pad)
+    await waitFor(()=>expect(invokeMock.mock.calls.some(call=>call[0]==='run_button')).toBe(true))
+  })
+
   it('после конфликта предлагает перезагрузить панель вместо перезаписи',async()=>{
     const fake=backend({buttons:[{id:'11111111-1111-1111-1111-111111111111',name:'Бэкап',icon:0,color:0,shell:'powershell',command:'Write-Output hi',workingDir:'.',timeoutSeconds:300,confirm:false,cron:null,enabled:true}]})
     invokeMock.mockImplementation(fake.invoke)

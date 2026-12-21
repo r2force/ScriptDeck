@@ -191,6 +191,10 @@ export default function Deck() {
   // Валидность черновика расписания сообщает CronField: проверяет её Rust
   // через preview_cron, поэтому второго валидатора в UI нет.
   const [cronOk, setCronOk] = useState(true)
+  // Текст последней ошибки записи: пока он есть, запуск кнопки запрещён, а
+  // баннер предлагает «Повторить» или «Отменить изменения».
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [retryToken, retry] = useState(0)
   const [conflict, setConflict] = useState(false)
   const [previews, setPreviews] = useState<Record<number, string[]>>({})
   const [service, setService] = useState<ServiceStatus>({ installed: false, running: false })
@@ -201,6 +205,12 @@ export default function Deck() {
   const versionRef = useRef(1)
   const revisionRef = useRef(0)
   const lastSavedRef = useRef('')
+  // Записи панели сериализуются: вторая не может уйти с ревизией, которую
+  // первая ещё не подтвердила. pendingSave — последняя запись, которую видит
+  // пользователь; saveTail — цепочка, которая не рвётся из-за одной ошибки.
+  const pendingSave = useRef<Promise<unknown>>(Promise.resolve())
+  const saveTail = useRef<Promise<unknown>>(Promise.resolve())
+  const saveErrorRef = useRef<string | null>(null)
   const itemsRef = useRef(items)
   const demoTimer = useRef<number | null>(null)
   useEffect(() => { itemsRef.current = items }, [items])
@@ -274,10 +284,7 @@ export default function Deck() {
     const signature = panelSignature(cols, rows, buttonSize, items)
     if (signature === lastSavedRef.current) return
     const timer = window.setTimeout(() => {
-      const deck = {
-        // Схемная версия неизменна, ревизия — та, что вернул бэкенд.
-        version: versionRef.current,
-        revision: revisionRef.current,
+      const panel = {
         columns: cols,
         rows,
         buttonSize,
@@ -295,20 +302,32 @@ export default function Deck() {
           enabled: i.active,
         })),
       }
-      putDeck(deck)
+      const job = saveTail.current
+        .then(() => {
+          // Ревизия читается в момент записи, а не в момент правки: она
+          // принадлежит последнему подтверждённому снимку.
+          const deck = { version: versionRef.current, revision: revisionRef.current, ...panel }
+          return putDeck(deck)
+        })
         .then(revision => {
           revisionRef.current = revision
           lastSavedRef.current = signature
+          saveErrorRef.current = null
+          setSaveError(null)
           setConflict(false)
-        })
-        .catch(e => {
-          const message = String(e)
+        }, (error: unknown) => {
+          const message = String(error)
+          saveErrorRef.current = message
+          setSaveError(message)
           if (message.includes('другом окне')) setConflict(true)
           setNotice('Не удалось сохранить панель: ' + message)
+          throw error
         })
+      saveTail.current = job.catch(() => undefined)
+      pendingSave.current = job
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [items, cols, rows, buttonSize, loaded])
+  }, [items, cols, rows, buttonSize, loaded, retryToken])
 
   // Journal + service status refresh while the window is open.
   useEffect(() => {
@@ -363,8 +382,17 @@ export default function Deck() {
   // panel instead of overwriting the other window's changes.
   function reloadPanel() {
     getDeck()
-      .then(deck => { applyDeck(deck); setNotice('') })
+      .then(deck => { applyDeck(deck); setNotice(''); saveErrorRef.current = null; setSaveError(null) })
       .catch(e => setNotice('Не удалось загрузить панель: ' + String(e)))
+  }
+
+  // Повторная запись того же снимка: сигнатура не совпадает с сохранённой,
+  // поэтому эффект записи сработает снова.
+  function retrySave() {
+    saveErrorRef.current = null
+    setSaveError(null)
+    setNotice('')
+    retry(attempt => attempt + 1)
   }
 
   useEffect(() => {
@@ -388,7 +416,7 @@ export default function Deck() {
 
   // Runs never open a dialog: the result appears inline in the panel
   // (user complaint 3), the journal keeps the encrypted summary.
-  function start(item: Item) {
+  async function start(item: Item) {
     if (runningIds[item.id]) return
     if (item.ask && !confirm(`Запустить «${item.name}»?`)) return
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -420,6 +448,17 @@ export default function Deck() {
       setNotice('Сначала сохраните кнопку.')
       return
     }
+    // Запускается только подтверждённая версия: пока запись в пути, ждём её,
+    // а после отказа запуск отменяется, чтобы не исполнить прежнюю команду.
+    try {
+      await pendingSave.current
+    } catch {
+      /* текст ошибки уже показан баннером */
+    }
+    if (saveErrorRef.current) {
+      setNotice('Изменения не сохранены — запуск отменён. Повторите сохранение.')
+      return
+    }
     const activity: Log = {
       key: `run-${stamp}`,
       nativeId: item.nativeId,
@@ -435,7 +474,7 @@ export default function Deck() {
     }
     setLastRun(activity)
     setRunningIds(state => ({ ...state, [item.id]: true }))
-    runButton(item.nativeId)
+    runButton(item.nativeId, revisionRef.current)
       .then(result => {
         const status = result.cancelled
           ? 'Отменено'
@@ -768,6 +807,8 @@ export default function Deck() {
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>
+          {saveError && <button className="control" onClick={retrySave}>Повторить</button>}
+          {saveError && <button className="control" onClick={reloadPanel}>Отменить изменения</button>}
           {conflict && <button className="control" onClick={reloadPanel}>Обновить панель</button>}
           <button aria-label="Закрыть уведомление" onClick={() => setNotice('')}>
             <X size={15} />

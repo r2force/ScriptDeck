@@ -86,8 +86,10 @@ export const putDeck = (deck: Deck) => invoke<number>('put_deck', { deck })
 // back to an empty journal instead of breaking the panel.
 export const getRuns = () => invoke<RunSummary[]>('get_runs')
 
-export const runButton = (buttonId: string) =>
-  invoke<RunOutput>('run_button', { buttonId })
+// `expectedRevision` — ревизия, которую видит пользователь. Бэкенд сверяет её
+// с файлом и отказывает, если запускается не та версия команды.
+export const runButton = (buttonId: string, expectedRevision?: number) =>
+  invoke<RunOutput>('run_button', { buttonId, expectedRevision })
 
 export const cancelButton = (buttonId: string) =>
   invoke<boolean>('cancel_button', { buttonId })
