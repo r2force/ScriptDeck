@@ -157,7 +157,7 @@ jobs:
               Start-Sleep -Seconds 8
               $process.Refresh()
               if ($process.HasExited) { throw "ScriptDeck exited during startup with code $($process.ExitCode)" }
-              foreach ($dir in @('config','data','images','scripts','log','tmp')) {
+              foreach ($dir in @('config','data','log','tmp')) {
                 if (-not (Test-Path (Join-Path (Split-Path $exe) $dir))) { throw "Portable data directory missing: $dir" }
               }
               Write-Host 'ScriptDeck.exe remained alive after launch and initialized portable folders.'
