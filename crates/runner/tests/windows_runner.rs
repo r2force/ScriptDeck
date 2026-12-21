@@ -205,7 +205,9 @@ fn a_descendant_started_at_launch_is_still_killed_by_the_timeout() {
     for dir in ["tmp", "config", "data", "images", "scripts", "log"] {
         fs::create_dir_all(root.path().join(dir)).unwrap();
     }
-    let command = "start \"\" /b cmd /c \"ping -n 4 127.0.0.1 >nul & echo leaked> escaped.txt\"; Start-Sleep -Seconds 8";
+    // The descendant starts at once (~3 s later it would write the file),
+    // while the parent keeps running past its one-second timeout.
+    let command = "start \"\" /b cmd /c \"ping -n 4 127.0.0.1 >nul & echo leaked> escaped.txt\" & ping -n 9 127.0.0.1 >nul";
     let button = ScriptButton {
         id: Uuid::new_v4(),
         name: "Immediate descendant".into(),
@@ -255,7 +257,7 @@ fn a_failing_native_command_makes_the_run_fail() {
 #[test]
 fn long_output_keeps_the_last_lines() {
     let (root, button) = fixture(
-        "1..9000 | ForEach-Object { \"line $_\" }; Write-Output 'THE-END'",
+        "1..40000 | ForEach-Object { \"line $_\" }; Write-Output 'THE-END'",
         60,
     );
     let result = RunManager::default().run(root.path(), &button).unwrap();

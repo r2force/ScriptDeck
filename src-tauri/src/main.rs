@@ -206,12 +206,7 @@ fn style_titlebar(window: &tauri::WebviewWindow) {
 /// A run that never started (busy button, missing folder, failed spawn)
 /// also lands in the journal, so the failure survives a restart instead of
 /// living only in log/app.log.
-fn record_failure(
-    state: &AppState,
-    button: &deck_core::ScriptButton,
-    source: &str,
-    error: &str,
-) {
+fn record_failure(state: &AppState, button: &deck_core::ScriptButton, source: &str, error: &str) {
     let Ok(history) = &state.history else {
         return;
     };

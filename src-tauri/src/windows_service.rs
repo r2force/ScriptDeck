@@ -228,8 +228,13 @@ fn service_entry() -> Result<(), String> {
             process_id: None,
         })
     };
-    report(ScmState::StartPending, 1, Duration::from_secs(15), ServiceExitCode::Win32(0))
-        .map_err(|e| e.to_string())?;
+    report(
+        ScmState::StartPending,
+        1,
+        Duration::from_secs(15),
+        ServiceExitCode::Win32(0),
+    )
+    .map_err(|e| e.to_string())?;
 
     let root = match prepare_root() {
         Ok(root) => root,
@@ -245,8 +250,13 @@ fn service_entry() -> Result<(), String> {
         }
     };
 
-    report(ScmState::Running, 0, Duration::ZERO, ServiceExitCode::Win32(0))
-        .map_err(|e| e.to_string())?;
+    report(
+        ScmState::Running,
+        0,
+        Duration::ZERO,
+        ServiceExitCode::Win32(0),
+    )
+    .map_err(|e| e.to_string())?;
     write_service_log("Scheduler service started");
     let manager = Arc::new(RunManager::default());
     let mut scheduler = Scheduler::default();

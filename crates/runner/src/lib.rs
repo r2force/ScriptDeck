@@ -182,10 +182,10 @@ fn run_windows(
     // The shell must not receive a verbatim (`\\?\`) path: `cmd.exe`
     // refuses it as a working directory and PowerShell shows it in
     // `Get-Location`, which breaks relative paths in some tools.
-    let root = plain_path(
-        root.canonicalize()
-            .map_err(|e| RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}")))?,
-    );
+    let root =
+        plain_path(root.canonicalize().map_err(|e| {
+            RunError::Prepare(format!("Не удалось разрешить папку приложения: {e}"))
+        })?);
     let workdir = resolve_workdir(&root, &button.working_dir)?;
     let ext = match button.shell {
         Shell::Powershell => "ps1",
@@ -647,7 +647,10 @@ impl Capture {
             );
         }
         bytes.extend(self.tail.iter().copied());
-        (String::from_utf8_lossy(&bytes).into_owned(), self.skipped > 0)
+        (
+            String::from_utf8_lossy(&bytes).into_owned(),
+            self.skipped > 0,
+        )
     }
 }
 
