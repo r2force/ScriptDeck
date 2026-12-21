@@ -233,3 +233,37 @@ fn a_descendant_started_at_launch_is_still_killed_by_the_timeout() {
         "a descendant started at launch must die with the job"
     );
 }
+
+// F-10: `powershell -File` returns 0 even when the last native command
+// failed, so a failing script used to look successful. The generated
+// script propagates $LASTEXITCODE.
+#[test]
+fn a_failing_native_command_makes_the_run_fail() {
+    let (root, button) = fixture("cmd /c exit 3", 10);
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(
+        result.exit_code,
+        Some(3),
+        "stdout: {} stderr: {}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(!result.timed_out && !result.cancelled);
+}
+
+// F-10: a long output must keep its last lines, where the outcome lives.
+#[test]
+fn long_output_keeps_the_last_lines() {
+    let (root, button) = fixture(
+        "1..9000 | ForEach-Object { \"line $_\" }; Write-Output 'THE-END'",
+        60,
+    );
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(result.output_truncated, "output must be reported truncated");
+    assert!(result.stdout.starts_with("line 1\n"), "head lost");
+    assert!(
+        result.stdout.contains("THE-END"),
+        "the tail of the output must survive"
+    );
+}

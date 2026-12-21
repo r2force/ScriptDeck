@@ -43,8 +43,13 @@ const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// After a kill request, how long the direct child gets to exit.
 #[cfg(windows)]
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+/// Output keeps both ends: the first lines say what started, the last
+/// ones hold the outcome of a long build. The middle is dropped with a
+/// note instead of silently losing the tail.
 #[cfg(windows)]
-const OUTPUT_LIMIT: usize = 120 * 1024;
+const OUTPUT_HEAD: usize = 16 * 1024;
+#[cfg(windows)]
+const OUTPUT_TAIL: usize = 104 * 1024;
 
 #[derive(Debug, Error)]
 pub enum RunError {
@@ -368,6 +373,15 @@ fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
             Shell::Cmd => file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n")?,
         }
         file.write_all(button.command.as_bytes())?;
+        if matches!(button.shell, Shell::Powershell) {
+            // `powershell -File` returns 0 when the script ends normally,
+            // even if the last native command failed. The epilogue turns a
+            // failing native exit code into the run's exit code, so the
+            // journal does not show «Успешно» for `cmd /c exit 3`.
+            file.write_all(
+                b"\r\nif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\r\n",
+            )?;
+        }
         file.flush()
     })();
     if let Err(e) = written {
@@ -584,29 +598,61 @@ fn wait_bounded(child: &mut Child) -> Result<Option<ExitStatus>, RunError> {
 struct Reader {
     handle: Option<JoinHandle<()>>,
     done: Arc<AtomicBool>,
-    buf: Arc<Mutex<Vec<u8>>>,
-    truncated: Arc<AtomicBool>,
+    capture: Arc<Mutex<Capture>>,
+}
+
+/// Bounded output buffer: `head` keeps the beginning, `tail` the end, and
+/// `skipped` counts the bytes dropped in between.
+#[cfg(windows)]
+#[derive(Default)]
+struct Capture {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    skipped: u64,
+}
+
+#[cfg(windows)]
+impl Capture {
+    fn push(&mut self, chunk: &[u8]) {
+        let mut rest = chunk;
+        if self.head.len() < OUTPUT_HEAD {
+            let take = (OUTPUT_HEAD - self.head.len()).min(rest.len());
+            self.head.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+        }
+        self.tail.extend(rest);
+        while self.tail.len() > OUTPUT_TAIL {
+            self.tail.pop_front();
+            self.skipped += 1;
+        }
+    }
+
+    fn text(&self) -> (String, bool) {
+        let mut bytes = self.head.clone();
+        if self.skipped > 0 {
+            bytes.extend_from_slice(
+                format!("\n… пропущено {} байт вывода …\n", self.skipped).as_bytes(),
+            );
+        }
+        bytes.extend(self.tail.iter().copied());
+        (String::from_utf8_lossy(&bytes).into_owned(), self.skipped > 0)
+    }
 }
 
 #[cfg(windows)]
 impl Reader {
     fn spawn<R: Read + Send + 'static>(mut reader: R) -> Reader {
         let done = Arc::new(AtomicBool::new(false));
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let truncated = Arc::new(AtomicBool::new(false));
-        let (thread_done, thread_buf, thread_flag) = (done.clone(), buf.clone(), truncated.clone());
+        let capture = Arc::new(Mutex::new(Capture::default()));
+        let (thread_done, thread_capture) = (done.clone(), capture.clone());
         let handle = thread::spawn(move || {
             let mut chunk = [0u8; 4096];
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
-                        let mut stored = thread_buf.lock().unwrap_or_else(|p| p.into_inner());
-                        let room = OUTPUT_LIMIT.saturating_sub(stored.len());
-                        stored.extend_from_slice(&chunk[..count.min(room)]);
-                        if count > room {
-                            thread_flag.store(true, Ordering::Relaxed);
-                        }
+                        let mut capture = thread_capture.lock().unwrap_or_else(|p| p.into_inner());
+                        capture.push(&chunk[..count]);
                     }
                 }
             }
@@ -615,8 +661,7 @@ impl Reader {
         Reader {
             handle: Some(handle),
             done,
-            buf,
-            truncated,
+            capture,
         }
     }
 
@@ -636,11 +681,8 @@ impl Reader {
         // If the grace expired the thread is still blocked on read;
         // returning the partial buffer keeps the run bounded. The job
         // kill above makes this path exceptional.
-        let stored = self.buf.lock().unwrap_or_else(|p| p.into_inner());
-        (
-            String::from_utf8_lossy(&stored).into_owned(),
-            self.truncated.load(Ordering::Relaxed),
-        )
+        let capture = self.capture.lock().unwrap_or_else(|p| p.into_inner());
+        capture.text()
     }
 }
 
@@ -698,6 +740,27 @@ mod tests {
         drop(held);
         // Release (or process death) makes a retry possible.
         RunLock::acquire(dir.path(), button).unwrap();
+    }
+
+    /// F-10: the tail of a long output is what names the failure; the old
+    /// buffer kept the head and threw the rest away.
+    #[cfg(windows)]
+    #[test]
+    fn capture_keeps_the_head_and_the_tail_of_long_output() {
+        let mut capture = Capture::default();
+        capture.push(&vec![b'a'; OUTPUT_HEAD]);
+        capture.push(&vec![b'm'; 200 * 1024]);
+        capture.push(b"LAST-LINE");
+        let (text, truncated) = capture.text();
+        assert!(truncated, "middle bytes must be reported as dropped");
+        assert!(text.starts_with("aaa"));
+        assert!(text.contains("пропущено"), "{text}");
+        assert!(text.ends_with("LAST-LINE"), "tail lost: {}", &text[..80]);
+        assert!(
+            text.len() <= OUTPUT_HEAD + OUTPUT_TAIL + 100,
+            "buffer must stay bounded, got {}",
+            text.len()
+        );
     }
 
     #[test]
