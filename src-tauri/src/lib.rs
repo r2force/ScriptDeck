@@ -85,6 +85,7 @@ mod tests {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log/app.log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         let chunk = vec![b'x'; (crate::LOG_LIMIT as usize) + 1];
         for _ in 0..3 {
             let mut file = std::fs::OpenOptions::new()
@@ -96,7 +97,10 @@ mod tests {
             crate::append_log(&log, "after rotation").unwrap();
         }
         let rotated = log.with_extension("log.1");
-        assert!(rotated.exists(), "the full file must be kept as one old copy");
+        assert!(
+            rotated.exists(),
+            "the full file must be kept as one old copy"
+        );
         let current = std::fs::metadata(&log).unwrap().len();
         assert!(current < crate::LOG_LIMIT, "rotated log is {current} bytes");
         let text = std::fs::read_to_string(&log).unwrap();
@@ -186,13 +190,18 @@ pub fn append_log(path: &std::path::Path, message: &str) -> std::io::Result<()> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let full = std::fs::metadata(path).map(|m| m.len() >= LOG_LIMIT).unwrap_or(false);
+    let full = std::fs::metadata(path)
+        .map(|m| m.len() >= LOG_LIMIT)
+        .unwrap_or(false);
     if full {
         let previous = path.with_extension("log.1");
         let _ = std::fs::remove_file(&previous);
         let _ = std::fs::rename(path, &previous);
     }
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     writeln!(file, "{} {message}", chrono::Local::now().to_rfc3339())
 }
 
