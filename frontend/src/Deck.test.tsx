@@ -11,6 +11,7 @@ vi.mock('@tauri-apps/plugin-dialog',()=>({open:vi.fn()}))
 
 const deckFixture={
   version:1,
+  revision:7,
   columns:4,
   rows:2,
   buttonSize:100,
@@ -164,9 +165,10 @@ describe('debounced save',()=>{
       return Promise.resolve(1)
     })
     await mount(true)
-    // The first write follows the initial load.
-    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
-    invokeMock.mockClear()
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('get_deck'))
+    // Loading the panel must not write it back (R1: гидратация не пишет).
+    await new Promise(resolve=>setTimeout(resolve,500))
+    expect(invokeMock.mock.calls.filter(call=>call[0]==='put_deck')).toHaveLength(0)
     await userEvent.click(screen.getByRole('button',{name:'Настроить'}))
     const colsSelect=screen.getByLabelText('Столбцов')
     fireEvent.change(colsSelect,{target:{value:'3'}})
@@ -212,7 +214,7 @@ describe('cron field',()=>{
       return Promise.resolve(1)
     })
     await mount(true)
-    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('get_deck'))
     invokeMock.mockClear()
     await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
     await userEvent.type(screen.getByLabelText('Название'),'Плановая копия')
@@ -237,7 +239,7 @@ describe('cron field',()=>{
       return Promise.resolve(1)
     })
     await mount(true)
-    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('put_deck',expect.anything()))
+    await waitFor(()=>expect(invokeMock).toHaveBeenCalledWith('get_deck'))
     invokeMock.mockClear()
     await userEvent.click(screen.getByRole('button',{name:/Новая кнопка/}))
     await userEvent.type(screen.getByLabelText('Название'),'Ручная кнопка')

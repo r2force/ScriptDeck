@@ -13,7 +13,7 @@ import { CRON_TEMPLATE, checkCron } from './cron'
 import {
   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
-  type RunSummary, type ServiceStatus, type Shell,
+  type Deck as DeckWire, type RunSummary, type ServiceStatus, type Shell,
 } from './ipc'
 
 const nativeApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -153,6 +153,16 @@ function logFromSummary(row: RunSummary, items: Item[]): Log {
   }
 }
 
+// Канонический отпечаток панели: по нему решается, нужна ли запись вообще.
+// Благодаря ему загрузка панели не пишет файл, а ревизия не растёт на старте.
+function panelSignature(columns: number, rows: number, size: number, items: Item[]) {
+  return JSON.stringify([
+    columns, rows, size,
+    items.map(i => [i.nativeId ?? '', i.name, i.icon, i.color, i.shell, i.command,
+      i.dir, i.timeout, i.ask, i.cron, i.active]),
+  ])
+}
+
 const serviceLabels: Record<string, string> = {
   missing: 'не установлена',
   stopped: 'остановлена',
@@ -180,11 +190,16 @@ export default function Deck() {
   const [buttonSize, setButtonSize] = useState(Number(localStorage.getItem('demo-size')) || 100)
   const [loaded, setLoaded] = useState(!nativeApp)
   const [notice, setNotice] = useState('')
+  const [conflict, setConflict] = useState(false)
   const [previews, setPreviews] = useState<Record<number, string[]>>({})
   const [service, setService] = useState<ServiceStatus>({ installed: false, running: false })
 
   const drag = useRef(-1)
+  // Схемная версия (неизменна) и ревизия данных (растёт при каждой записи) —
+  // это разные величины, раньше ревизия попадала в слот версии.
   const versionRef = useRef(1)
+  const revisionRef = useRef(0)
+  const lastSavedRef = useRef('')
   const itemsRef = useRef(items)
   const demoTimer = useRef<number | null>(null)
   useEffect(() => { itemsRef.current = items }, [items])
@@ -192,40 +207,60 @@ export default function Deck() {
     if (demoTimer.current) window.clearTimeout(demoTimer.current)
   }, [])
 
-  // Load the panel; the revision comes back from the backend after
-  // every successful save so conflicts are detected (R1).
+  // Apply a panel that came from the backend (initial load or an explicit
+  // reload after a conflict). Everything that must survive a save lives here:
+  // the schema version, the data revision and one stable id per button.
+  function applyDeck(deck: DeckWire) {
+    versionRef.current = deck.version
+    revisionRef.current = deck.revision ?? 0
+    columns(deck.columns)
+    setRows(deck.rows || 2)
+    setButtonSize(deck.buttonSize || 100)
+    const mapped: Item[] = deck.buttons.map((b, index) => ({
+      id: index + 1,
+      nativeId: b.id,
+      name: b.name,
+      icon: b.icon,
+      color: b.color,
+      shell: shellFromBackend(b.shell),
+      command: b.command,
+      cron: b.cron || '',
+      active: b.enabled,
+      timeout: b.timeoutSeconds,
+      dir: b.workingDir,
+      ask: b.confirm,
+    }))
+    setItems(mapped)
+    lastSavedRef.current = panelSignature(deck.columns, deck.rows || 2, deck.buttonSize || 100, mapped)
+    setConflict(false)
+  }
+
+  // Load the panel once; the revision is kept so later saves are accepted (R1).
   useEffect(() => {
     if (!nativeApp) return
     let live = true
     getDeck()
       .then(deck => {
         if (!live) return
-        versionRef.current = deck.version
-        columns(deck.columns)
-        setRows(deck.rows || 2)
-        setButtonSize(deck.buttonSize || 100)
-        setItems(deck.buttons.map((b, index) => ({
-          id: index + 1,
-          nativeId: b.id,
-          name: b.name,
-          icon: b.icon,
-          color: b.color,
-          shell: shellFromBackend(b.shell),
-          command: b.command,
-          cron: b.cron || '',
-          active: b.enabled,
-          timeout: b.timeoutSeconds,
-          dir: b.workingDir,
-          ask: b.confirm,
-        })))
+        applyDeck(deck)
         setLoaded(true)
       })
       .catch(e => setNotice('Не удалось загрузить панель: ' + String(e)))
     return () => { live = false }
   }, [])
 
+  // Every button needs one backend id for its whole life: a fresh uuid per
+  // save made `run_button` miss the stored button ("Кнопка не найдена") and
+  // broke the journal link.
+  useEffect(() => {
+    if (!nativeApp || !loaded) return
+    if (items.some(i => !i.nativeId)) {
+      setItems(current => current.map(i => (i.nativeId ? i : { ...i, nativeId: crypto.randomUUID() })))
+    }
+  }, [items, loaded])
+
   // Debounced save: one write per pause in typing, never a write per
-  // keystroke (R1).
+  // keystroke, and no write at all when the panel did not change (R1).
   useEffect(() => {
     if (!loaded) return
     if (!nativeApp) {
@@ -235,14 +270,18 @@ export default function Deck() {
       localStorage.setItem('demo-size', String(buttonSize))
       return
     }
+    const signature = panelSignature(cols, rows, buttonSize, items)
+    if (signature === lastSavedRef.current) return
     const timer = window.setTimeout(() => {
       const deck = {
+        // Схемная версия неизменна, ревизия — та, что вернул бэкенд.
         version: versionRef.current,
+        revision: revisionRef.current,
         columns: cols,
         rows,
         buttonSize,
         buttons: items.map(i => ({
-          id: i.nativeId || crypto.randomUUID(),
+          id: i.nativeId ?? crypto.randomUUID(),
           name: i.name,
           icon: i.icon,
           color: i.color,
@@ -256,8 +295,16 @@ export default function Deck() {
         })),
       }
       putDeck(deck)
-        .then(version => { versionRef.current = version })
-        .catch(e => setNotice('Не удалось сохранить панель: ' + String(e)))
+        .then(revision => {
+          revisionRef.current = revision
+          lastSavedRef.current = signature
+          setConflict(false)
+        })
+        .catch(e => {
+          const message = String(e)
+          if (message.includes('другом окне')) setConflict(true)
+          setNotice('Не удалось сохранить панель: ' + message)
+        })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [items, cols, rows, buttonSize, loaded])
@@ -309,6 +356,14 @@ export default function Deck() {
   function close() {
     setDraft(null)
     toggle(false)
+  }
+
+  // Explicit recovery after "панель изменена в другом окне": pull the stored
+  // panel instead of overwriting the other window's changes.
+  function reloadPanel() {
+    getDeck()
+      .then(deck => { applyDeck(deck); setNotice('') })
+      .catch(e => setNotice('Не удалось загрузить панель: ' + String(e)))
   }
 
   useEffect(() => {
@@ -703,6 +758,7 @@ export default function Deck() {
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>
+          {conflict && <button className="control" onClick={reloadPanel}>Обновить панель</button>}
           <button aria-label="Закрыть уведомление" onClick={() => setNotice('')}>
             <X size={15} />
           </button>
@@ -749,20 +805,18 @@ export default function Deck() {
                 Команда
                 <textarea required rows={3} value={draft.command} onChange={e => setDraft({ ...draft, command: e.target.value })} />
               </label>
-              <div className="pair">
-                <label>
-                  Рабочая папка
-                  <input value={draft.dir} onChange={e => setDraft({ ...draft, dir: e.target.value })} />
-                  {nativeApp && <button type="button" className="control" onClick={browseDir}>Обзор…</button>}
-                </label>
-                <CronField
-                  key={draft.id}
-                  initial={draft.cron}
-                  enabled={draft.active}
-                  onChange={value => setDraft(current => (current ? { ...current, cron: value } : current))}
-                  onToggle={enabled => setDraft(current => (current ? { ...current, active: enabled } : current))}
-                />
-              </div>
+              <label>
+                Рабочая папка
+                <input value={draft.dir} onChange={e => setDraft({ ...draft, dir: e.target.value })} />
+                {nativeApp && <button type="button" className="control" onClick={browseDir}>Обзор…</button>}
+              </label>
+              <CronField
+                key={draft.id}
+                initial={draft.cron}
+                enabled={draft.active}
+                onChange={value => setDraft(current => (current ? { ...current, cron: value } : current))}
+                onToggle={enabled => setDraft(current => (current ? { ...current, active: enabled } : current))}
+              />
               <label className="ask">
                 <input type="checkbox" checked={draft.ask} onChange={e => setDraft({ ...draft, ask: e.target.checked })} />
                 Подтверждать запуск

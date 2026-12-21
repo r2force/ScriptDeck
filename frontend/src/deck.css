@@ -10,7 +10,8 @@
 .entryDetails{border-top:1px solid var(--border);background:#14151b;padding:4px 23px 16px}.entryDetails .runDetails{padding:14px 4px;background:transparent}.entry .turned{transform:rotate(90deg);transition:.16s}
 
 /* Поле расписания: подсветка корректного и ошибочного cron-выражения. */
-.cronField{display:flex;flex-direction:column;gap:2px;min-width:0}
+.deck .cronField{display:flex;flex-direction:column;gap:2px;min-width:0;width:100%;grid-column:1/-1}
+.deck .cronInput{width:100%;font-family:ui-monospace,Consolas,monospace;font-size:13px;letter-spacing:.03em}
 .deck .cronInput.valid,.dialog .cronInput.valid{border-color:#60d9a4;box-shadow:0 0 0 2px #60d9a433}
 .deck .cronInput.invalid,.dialog .cronInput.invalid{border-color:#ff858a;box-shadow:0 0 0 2px #ff858a33}
 .deck .cronState{margin:4px 0 0;font-size:12px;line-height:1.45}
