@@ -132,9 +132,10 @@ fn check_field(field: Field, value: &str) -> Result<(), CronError> {
             return Err(invalid(field, format!("неверный шаг «{item}»")));
         }
         if let Some(step) = step {
-            let size: u32 = step.trim().parse().map_err(|_| {
-                invalid(field, format!("шаг «{}» должен быть числом", step.trim()))
-            })?;
+            let size: u32 = step
+                .trim()
+                .parse()
+                .map_err(|_| invalid(field, format!("шаг «{}» должен быть числом", step.trim())))?;
             if size == 0 {
                 return Err(invalid(field, "шаг не может быть нулевым"));
             }
@@ -526,7 +527,9 @@ mod tests {
 
     #[test]
     fn errors_never_echo_the_internal_expression() {
-        let error = CronExpression::parse("0 0 * * 5-1").unwrap_err().to_string();
+        let error = CronExpression::parse("0 0 * * 5-1")
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("день недели"), "{error}");
         assert!(
             !error.contains("0 0 0 ") && !error.contains('*'),
@@ -593,13 +596,19 @@ mod tests {
         // The service tick was slow by ten seconds; the slot is not lost.
         assert_eq!(
             scheduler
-                .poll(std::slice::from_ref(&button), due + chrono::Duration::seconds(10))
+                .poll(
+                    std::slice::from_ref(&button),
+                    due + chrono::Duration::seconds(10)
+                )
                 .as_slice(),
             &[id]
         );
         // A tick after the window skips the slot instead of replaying it.
         assert!(scheduler
-            .poll(std::slice::from_ref(&button), due + chrono::Duration::seconds(120))
+            .poll(
+                std::slice::from_ref(&button),
+                due + chrono::Duration::seconds(120)
+            )
             .is_empty());
     }
 

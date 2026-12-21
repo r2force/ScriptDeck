@@ -54,9 +54,8 @@ mod tests {
     /// `#[tauri::command(async)]`.
     #[test]
     fn every_command_runs_off_the_main_thread() {
-        let source =
-            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs"))
-                .expect("main.rs must be readable");
+        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs"))
+            .expect("main.rs must be readable");
         let lines: Vec<&str> = source.lines().collect();
         let mut commands = 0;
         for (index, line) in lines.iter().enumerate() {
