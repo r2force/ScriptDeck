@@ -83,7 +83,9 @@ describe('текстовые поля диалога',()=>{
     // «Обзор…» отбирала ширину, и из пяти полей выражения было видно три.
     expect(cron.closest('.pair')).toBeNull()
     expect(cron.closest('.cronField')?.parentElement?.tagName).toBe('FORM')
-    expect(cron).toHaveValue('0 20 * * *')
+    // Пустое значение: шаблон живёт в placeholder и не назначает расписание.
+    expect(cron).toHaveValue('')
+    expect(cron).toHaveAttribute('placeholder','0 20 * * *')
   })
 
   it('у полей ввода в стилях задана полная ширина, а не сжатие по содержимому',async()=>{

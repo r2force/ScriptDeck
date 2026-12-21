@@ -8,8 +8,7 @@ import {
 import './deck.css'
 import { open } from '@tauri-apps/plugin-dialog'
 import exampleButtons from './button-examples.json'
-import CronField from './CronField'
-import { CRON_TEMPLATE, checkCron } from './cron'
+import CronField, { CRON_TEMPLATE } from './CronField'
 import {
   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
@@ -41,7 +40,6 @@ const initial: Item[] = exampleButtons.map((button, id) => ({ ...button, id, she
 
 function cronSummary(item: Item) {
   if (!item.cron) return 'без расписания'
-  if (!checkCron(item.cron).ok) return 'ошибка в выражении'
   return item.active ? 'включено в планировщик' : 'выключено'
 }
 
@@ -190,6 +188,9 @@ export default function Deck() {
   const [buttonSize, setButtonSize] = useState(Number(localStorage.getItem('demo-size')) || 100)
   const [loaded, setLoaded] = useState(!nativeApp)
   const [notice, setNotice] = useState('')
+  // Валидность черновика расписания сообщает CronField: проверяет её Rust
+  // через preview_cron, поэтому второго валидатора в UI нет.
+  const [cronOk, setCronOk] = useState(true)
   const [conflict, setConflict] = useState(false)
   const [previews, setPreviews] = useState<Record<number, string[]>>({})
   const [service, setService] = useState<ServiceStatus>({ installed: false, running: false })
@@ -380,7 +381,7 @@ export default function Deck() {
       icon: 7,
       command: '',
       name: '',
-      cron: CRON_TEMPLATE,
+      cron: '',
       active: false,
     })
   }
@@ -502,8 +503,8 @@ export default function Deck() {
 
   const matches = journal.filter(l => filter === 'Все' || filter === l.result)
   const newItem = !items.some(i => i.id === draft?.id)
-  // Пустое поле — «без расписания»; непустое должно разбираться.
-  const cronReady = !draft || !draft.cron.trim() || checkCron(draft.cron).ok
+  // Пустое поле — «без расписания»; непустое проверяет preview_cron.
+  const cronReady = !draft || !draft.cron.trim() || cronOk
   const serviceLabel = service.state
     ? serviceLabels[service.state] ?? service.state
     : service.running ? 'работает' : service.installed ? 'остановлена' : 'не установлена'
@@ -814,8 +815,14 @@ export default function Deck() {
                 key={draft.id}
                 initial={draft.cron}
                 enabled={draft.active}
+                onValidity={setCronOk}
                 onChange={value => setDraft(current => (current ? { ...current, cron: value } : current))}
-                onToggle={enabled => setDraft(current => (current ? { ...current, active: enabled } : current))}
+                onToggle={enabled => setDraft(current => (current ? {
+                  ...current,
+                  // Шаблон подставляется только по явному действию пользователя.
+                  cron: enabled && !current.cron.trim() ? CRON_TEMPLATE : current.cron,
+                  active: enabled,
+                } : current))}
               />
               <label className="ask">
                 <input type="checkbox" checked={draft.ask} onChange={e => setDraft({ ...draft, ask: e.target.checked })} />
