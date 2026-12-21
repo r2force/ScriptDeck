@@ -9,7 +9,7 @@
 
 pub use crate::service_ops::Status;
 use crate::service_ops::{self, InstallLayout, Tool, ToolOutput, Waits, SERVICE_NAME};
-use deck_core::load_deck;
+use deck_core::{load_deck, ScriptButton};
 use deck_runner::RunManager;
 use deck_scheduler::dispatch::{Dispatcher, StartedRun};
 use deck_scheduler::ScheduledButton;
@@ -312,7 +312,8 @@ fn service_entry() -> Result<(), String> {
                                 }
                             }
                             Err(error) => {
-                                write_service_log(&format!("Run failed {}: {error}", button.name))
+                                write_service_log(&format!("Run failed {}: {error}", button.name));
+                                record_failure(&history, button, "Расписание", &error.to_string());
                             }
                         }
                         flag.store(true, Ordering::SeqCst);
@@ -324,6 +325,18 @@ fn service_entry() -> Result<(), String> {
                         "Skipped {} due run(s): button already running",
                         report.busy.len()
                     ));
+                    // A skipped occurrence is a run that did not happen; the
+                    // journal is the only place where it can be noticed.
+                    for id in &report.busy {
+                        if let Some(button) = deck.buttons.iter().find(|button| button.id == *id) {
+                            record_failure(
+                                &history,
+                                button,
+                                "Расписание",
+                                "Пропущено: кнопка уже выполняется",
+                            );
+                        }
+                    }
                 }
                 if !report.overflow.is_empty() {
                     write_service_log(&format!(
@@ -388,6 +401,23 @@ fn service_entry() -> Result<(), String> {
         "Scheduler service stopped with runs still terminating"
     });
     Ok(())
+}
+
+/// Writes the journal row of a run that did not produce a result. The
+/// service has its own error path, so a nightly task that fails every time
+/// is visible in the UI journal, not only in log/service.log.
+fn record_failure(
+    history: &Option<Arc<deck_history::HistoryStore>>,
+    button: &ScriptButton,
+    source: &str,
+    error: &str,
+) {
+    let Some(history) = history else {
+        return;
+    };
+    if let Err(problem) = history.record(&crate::failed_summary(button, source, error)) {
+        write_service_log(&format!("History write failed: {problem}"));
+    }
 }
 
 /// Appends one line to the service log. Concurrent run threads

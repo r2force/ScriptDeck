@@ -104,6 +104,7 @@ async fn run_button(
                 &state.paths,
                 &format!("run failed: {}: {error}", button_meta.name),
             );
+            record_failure(&state, &button_meta, "Вручную", &error);
             return Err(error);
         }
         Err(error) => {
@@ -112,6 +113,7 @@ async fn run_button(
                 &state.paths,
                 &format!("run failed: {}: {message}", button_meta.name),
             );
+            record_failure(&state, &button_meta, "Вручную", &message);
             return Err(message);
         }
     };
@@ -200,6 +202,23 @@ fn style_titlebar(window: &tauri::WebviewWindow) {
         DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, 4);
         DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, 4);
         DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, 4);
+    }
+}
+
+/// A run that never started (busy button, missing folder, failed spawn)
+/// also lands in the journal, so the failure survives a restart instead of
+/// living only in log/app.log.
+fn record_failure(
+    state: &AppState,
+    button: &deck_core::ScriptButton,
+    source: &str,
+    error: &str,
+) {
+    let Ok(history) = &state.history else {
+        return;
+    };
+    if let Err(problem) = history.record(&scriptdeck::failed_summary(button, source, error)) {
+        log_app(&state.paths, &format!("History write failed: {problem}"));
     }
 }
 
