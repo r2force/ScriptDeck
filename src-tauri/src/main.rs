@@ -272,6 +272,11 @@ fn main() {
             return;
         }
     }
+    // The panel is a singleton: a second window would only fight over the
+    // same deck.json. The second launch focuses the running window.
+    if !scriptdeck::single_instance::acquire() {
+        return;
+    }
     let exe = std::env::current_exe().expect("cannot resolve executable path");
     let paths = PortablePaths::beside(&exe).unwrap_or_else(|e| {
         eprintln!("{e}");

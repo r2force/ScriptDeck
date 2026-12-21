@@ -112,6 +112,18 @@ mod tests {
     /// thread, so a blocking body (panel lock, SQLite, SCM) freezes the
     /// window. This scan fails when a new command forgets `async` or
     /// `#[tauri::command(async)]`.
+    /// F-15: the second instance must be detected inside one process too,
+    /// which is exactly what the named mutex does.
+    #[cfg(windows)]
+    #[test]
+    fn a_second_instance_is_refused() {
+        assert!(crate::single_instance::acquire(), "the first launch wins");
+        assert!(
+            !crate::single_instance::acquire(),
+            "a second launch must not open a second window"
+        );
+    }
+
     #[test]
     fn every_command_runs_off_the_main_thread() {
         let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs"))
@@ -134,5 +146,62 @@ mod tests {
             );
         }
         assert_eq!(commands, 9, "список команд изменился, проверьте тест");
+    }
+}
+
+/// One window per user session. Two windows over one `deck.json` make every
+/// save a conflict (the revision check exists for that reason, but the
+/// desktop app has no legitimate second window), so the second launch
+/// focuses the first one and exits.
+pub mod single_instance {
+    /// Kept for the life of the process: the mutex is the instance marker.
+    #[cfg(windows)]
+    static INSTANCE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
+    #[cfg(windows)]
+    const MUTEX_NAME: &str = "Local\\ScriptDeckPanelInstance";
+
+    /// Returns `true` when this process is the first instance. On Windows a
+    /// named mutex decides it; the first window is brought to the front
+    /// otherwise.
+    #[cfg(windows)]
+    pub fn acquire() -> bool {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = MUTEX_NAME.encode_utf16().chain(Some(0)).collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            // Without a mutex the app must still start.
+            return true;
+        }
+        let already_running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if already_running {
+            focus_existing_window();
+            return false;
+        }
+        // Leaked on purpose: the handle has to live as long as the process.
+        let _ = INSTANCE.set(handle as isize);
+        true
+    }
+
+    #[cfg(windows)]
+    fn focus_existing_window() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
+        let title: Vec<u16> = "ScriptDeck".encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let window = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !window.is_null() {
+                ShowWindow(window, SW_RESTORE);
+                SetForegroundWindow(window);
+            }
+        }
+    }
+
+    /// No single-instance guard outside Windows: the panel is a Windows app.
+    #[cfg(not(windows))]
+    pub fn acquire() -> bool {
+        true
     }
 }
