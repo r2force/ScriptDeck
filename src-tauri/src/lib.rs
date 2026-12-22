@@ -204,13 +204,12 @@ mod tests {
         let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs"))
             .expect("main.rs must be readable");
         let lines: Vec<&str> = source.lines().collect();
-        let mut commands = 0;
+        let mut handlers: Vec<String> = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             let declaration = line.trim();
             if !declaration.starts_with("#[tauri::command") {
                 continue;
             }
-            commands += 1;
             let blocking = declaration.contains("(async)");
             let next = lines.get(index + 1).copied().unwrap_or_default();
             assert!(
@@ -219,8 +218,43 @@ mod tests {
                  #[tauri::command(async)] или сделайте функцию async: {next}",
                 index + 2
             );
+            let name = next
+                .split("fn ")
+                .nth(1)
+                .and_then(|rest| rest.split('(').next())
+                .map(str::trim)
+                .unwrap_or_default();
+            assert!(
+                !name.is_empty(),
+                "строка {}: у команды не найдено имя: {next}",
+                index + 2
+            );
+            handlers.push(name.to_string());
         }
-        assert_eq!(commands, 9, "список команд изменился, проверьте тест");
+        handlers.sort();
+        // The list is written out on purpose: a command added to main.rs has
+        // to be registered here as well, and a command removed from the file
+        // must not linger in the UI's IPC layer unnoticed.
+        let expected = [
+            "cancel_button",
+            "get_deck",
+            "get_run_details",
+            "get_runs",
+            "install_service",
+            "journal_change_password",
+            "journal_lock",
+            "journal_reset",
+            "journal_set_password",
+            "journal_status",
+            "journal_unlock",
+            "preview_cron",
+            "put_deck",
+            "run_button",
+            "service_status",
+            "uninstall_service",
+        ];
+        let found: Vec<&str> = handlers.iter().map(String::as_str).collect();
+        assert_eq!(found, expected, "список команд изменился, проверьте тест");
     }
 }
 
