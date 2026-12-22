@@ -177,6 +177,58 @@ pub fn plain_path(path: PathBuf) -> PathBuf {
     path
 }
 
+/// Moves pre-N-20 journal files from `data_dir` (`data/`) into
+/// `data_dir/history`. Never overwrites an entry already present at the target
+/// and never deletes a legacy file it did not move. Sidecars `-wal`/`-shm` are
+/// moved only together with `history.db`, so a WAL of another database cannot
+/// be attached to a different file.
+pub fn migrate_legacy_history_in(data_dir: &Path) -> Vec<String> {
+    let target_dir = data_dir.join("history");
+    let mut notes = Vec::new();
+    let mut dir_ready = false;
+
+    let mut move_one = |name: &str| -> bool {
+        let from = data_dir.join(name);
+        if fs::symlink_metadata(&from).is_err() {
+            return false;
+        }
+        let to = target_dir.join(name);
+        if fs::symlink_metadata(&to).is_ok() {
+            return false;
+        }
+        if !dir_ready {
+            if let Err(e) = fs::create_dir_all(&target_dir) {
+                notes.push(format!(
+                    "Не удалось создать папку журнала {}: {e}",
+                    target_dir.display()
+                ));
+                dir_ready = true;
+                return false;
+            }
+            dir_ready = true;
+        }
+        match fs::rename(&from, &to) {
+            Ok(()) => true,
+            Err(e) => {
+                notes.push(format!(
+                    "Не удалось перенести {} в {}: {e}",
+                    from.display(),
+                    to.display()
+                ));
+                false
+            }
+        }
+    };
+
+    let db_moved = move_one("history.db");
+    if db_moved {
+        move_one("history.db-wal");
+        move_one("history.db-shm");
+    }
+    move_one("history.key");
+    notes
+}
+
 /// Splits a verbatim Windows path into its plain form.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn strip_verbatim(text: &str) -> Option<String> {
@@ -185,6 +237,12 @@ fn strip_verbatim(text: &str) -> Option<String> {
     }
     text.strip_prefix(r"\\?\").map(str::to_owned)
 }
+
+/// Directory (relative to the application root) holding the journal database
+/// (N-20). Kept separate from the rest of `data/` so `M` rights for the
+/// scheduler service do not reach `data/webview` (WebView2 profile) or
+/// `data/service`. The user keyring `history.key` lives alongside the DB.
+pub const HISTORY_DIR_RELATIVE: &str = "data/history";
 
 pub struct PortablePaths {
     pub root: PathBuf,
@@ -216,7 +274,15 @@ impl PortablePaths {
         // `images`/`scripts` stay in the struct (old installs have the
         // folders and the model may grow import/export later) but are no
         // longer created: nothing reads or writes them (F-19).
-        for dir in [&p.config, &p.data, &p.logs, &p.temp, &p.webview] {
+        let history_dir = p.history_dir();
+        for dir in [
+            &p.config,
+            &p.data,
+            &history_dir,
+            &p.logs,
+            &p.temp,
+            &p.webview,
+        ] {
             fs::create_dir_all(dir)
                 .map_err(|e| format!("Не удаётся создать {}: {e}", dir.display()))?;
         }
@@ -232,12 +298,24 @@ impl PortablePaths {
         self.config.join("deck.json")
     }
 
+    pub fn history_dir(&self) -> PathBuf {
+        self.data.join("history")
+    }
+
     pub fn history_db(&self) -> PathBuf {
-        self.data.join("history.db")
+        self.history_dir().join("history.db")
     }
 
     pub fn history_key(&self) -> PathBuf {
-        self.data.join("history.key")
+        self.history_dir().join("history.key")
+    }
+
+    /// Moves pre-N-20 `history.db` (with its `-wal`/`-shm` sidecars) and
+    /// `history.key` from `data/` into `data/history/`. Existing files in
+    /// `data/history/` are never overwritten or deleted. Returns messages
+    /// describing any move that failed so the caller can write them to its log.
+    pub fn migrate_legacy_history(&self) -> Vec<String> {
+        migrate_legacy_history_in(&self.data)
     }
 
     /// Removes leftover run scripts older than a week (a crashed process
@@ -940,12 +1018,66 @@ mod tests {
     }
 
     #[test]
-    fn history_paths_sit_beside_the_executable() {
+    fn history_paths_sit_in_data_history() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("ScriptDeck.exe");
         fs::write(&exe, b"").unwrap();
         let paths = PortablePaths::beside(&exe).unwrap();
-        assert_eq!(paths.history_db(), dir.path().join("data/history.db"));
-        assert_eq!(paths.history_key(), dir.path().join("data/history.key"));
+        assert_eq!(paths.history_dir(), dir.path().join("data/history"));
+        assert_eq!(
+            paths.history_db(),
+            dir.path().join("data/history/history.db")
+        );
+        assert_eq!(
+            paths.history_key(),
+            dir.path().join("data/history/history.key")
+        );
+        assert!(paths.history_dir().is_dir());
+        assert!(!dir.path().join("images").exists());
+        assert!(!dir.path().join("scripts").exists());
+    }
+
+    #[test]
+    fn legacy_history_files_move_to_data_history_without_overwriting_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir_all(data.join("webview")).unwrap();
+        fs::create_dir_all(data.join("service")).unwrap();
+        fs::write(data.join("history.db"), b"db").unwrap();
+        fs::write(data.join("history.db-wal"), b"wal").unwrap();
+        fs::write(data.join("history.db-shm"), b"shm").unwrap();
+        fs::write(data.join("history.key"), b"key").unwrap();
+        fs::write(data.join("webview/lock"), b"profile").unwrap();
+        fs::write(data.join("service/journal.secret"), b"secret").unwrap();
+
+        let notes = migrate_legacy_history_in(&data);
+        assert!(notes.is_empty(), "{notes:?}");
+        for (name, expected) in [
+            ("history.db", b"db".as_slice()),
+            ("history.db-wal", b"wal".as_slice()),
+            ("history.db-shm", b"shm".as_slice()),
+            ("history.key", b"key".as_slice()),
+        ] {
+            assert!(!data.join(name).exists(), "{name} должен переехать");
+            assert_eq!(fs::read(data.join("history").join(name)).unwrap(), expected);
+        }
+        // Профиль WebView2 и ключ службы не трогаются.
+        assert!(data.join("webview/lock").exists());
+        assert!(data.join("service/journal.secret").exists());
+
+        // Повторный запуск — идемпотентен и не затирает новые файлы старыми.
+        fs::write(data.join("history.db"), b"OLD").unwrap();
+        fs::write(data.join("history.key"), b"OLDKEY").unwrap();
+        let notes = migrate_legacy_history_in(&data);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            fs::read(data.join("history/history.db")).unwrap(),
+            b"db".to_vec()
+        );
+        assert_eq!(
+            fs::read(data.join("history/history.key")).unwrap(),
+            b"key".to_vec()
+        );
+        assert_eq!(fs::read(data.join("history.db")).unwrap(), b"OLD".to_vec());
     }
 }

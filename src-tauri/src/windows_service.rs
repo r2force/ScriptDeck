@@ -556,7 +556,15 @@ fn open_journal(root: &Path) -> Option<Arc<deck_history::HistoryStore>> {
             return None;
         }
     };
-    match deck_history::HistoryStore::open(&root.join("data/history.db"), key) {
+    // N-20: база и её -wal живут в `data/history/` (единственная папка внутри
+    // `data/`, где у службы есть `M`), а не рядом с профилем WebView2.
+    for note in deck_core::migrate_legacy_history_in(&root.join("data")) {
+        write_service_log(&note);
+    }
+    let db_path = root
+        .join(deck_core::HISTORY_DIR_RELATIVE)
+        .join("history.db");
+    match deck_history::HistoryStore::open(&db_path, key) {
         Ok(store) => Some(Arc::new(store)),
         Err(error) => {
             write_service_log(&format!("Journal disabled: {error}"));

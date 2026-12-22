@@ -364,6 +364,10 @@ fn remove_installed_files(layout: &InstallLayout) -> Result<(), String> {
 }
 
 fn grant_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
+    // N-20: только чтение на корень без `/T` — иначе `icacls` обходит весь
+    // `data/webview` (профиль WebView2 с занятыми файлами работающего окна).
+    // `(OI)(CI)` наследуется дочерними папками и файлами (`config/deck.json`,
+    // `data/service/journal.secret`) при обычном наследовании NTFS.
     let root_s = root.to_string_lossy().into_owned();
     run_tool(
         tool,
@@ -372,12 +376,15 @@ fn grant_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
             root_s.as_str(),
             "/grant",
             &format!("{VIRTUAL_ACCOUNT}:(OI)(CI)RX"),
-            "/T",
             "/C",
         ],
     )?;
-    for dir in ["data", "tmp", "log"] {
-        let dir_s = root.join(dir).to_string_lossy().into_owned();
+    // `M` — только истории в `data/history`, `tmp` и `log`, но НЕ всей `data`.
+    for dir in [deck_core::HISTORY_DIR_RELATIVE, "tmp", "log"] {
+        let dir_path = root.join(dir);
+        fs::create_dir_all(&dir_path)
+            .map_err(|e| format!("Не удалось подготовить папку {}: {e}", dir_path.display()))?;
+        let dir_s = dir_path.to_string_lossy().into_owned();
         run_tool(
             tool,
             "icacls.exe",
@@ -1240,6 +1247,59 @@ mod tests {
         uninstall(&missing_tool, &root, &layout, fast_waits()).unwrap();
         assert!(!layout.version_file().exists());
         assert!(!layout.install_dir.exists());
+    }
+
+    #[test]
+    fn service_modify_rights_go_to_history_tmp_log_and_not_to_data_or_webview() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Portable");
+        fs::create_dir_all(root.join("data/webview")).unwrap();
+        fs::write(root.join("data/history.key"), b"user-keyring").unwrap();
+        let tool = FakeTool::new(|_, _, _| Ok(ok_output()));
+
+        grant_service_acl(&tool, &root).unwrap();
+        assert!(root.join("data/history").is_dir());
+
+        let calls = tool.calls();
+        let icacls: Vec<&String> = calls
+            .iter()
+            .filter(|call| call.contains("icacls.exe"))
+            .collect();
+        assert!(!icacls.is_empty());
+
+        let data_s = root.join("data").to_string_lossy().into_owned();
+        let history_s = root
+            .join(deck_core::HISTORY_DIR_RELATIVE)
+            .to_string_lossy()
+            .into_owned();
+        let tmp_s = root.join("tmp").to_string_lossy().into_owned();
+        let log_s = root.join("log").to_string_lossy().into_owned();
+
+        let mut m_targets = Vec::new();
+        for call in &icacls {
+            let parts: Vec<&str> = call.split(' ').collect();
+            // FakeTool сохраняет `program args` строкой; программа — первый токен.
+            assert_eq!(parts.first().copied(), Some("icacls.exe"), "{call}");
+            if parts.iter().any(|p| p.contains(":(OI)(CI)M")) {
+                m_targets.push(parts[1].to_string());
+            }
+        }
+        m_targets.sort();
+        let mut expected_m = vec![history_s.clone(), tmp_s.clone(), log_s.clone()];
+        expected_m.sort();
+        assert_eq!(m_targets, expected_m);
+        assert!(
+            !m_targets.contains(&data_s),
+            "M не должен выдаваться на data"
+        );
+        assert!(
+            icacls
+                .iter()
+                .any(|call| call.contains(&root.to_string_lossy().into_owned())
+                    && call.contains("RX")
+                    && !call.split(' ').any(|p| p == "/T")),
+            "RX на корень должен идти без /T: {icacls:?}"
+        );
     }
 
     #[test]
