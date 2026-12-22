@@ -611,7 +611,7 @@ export default function Deck() {
                   <Server />
                   Служба планировщика
                   <span>
-                    Служба: {serviceLabel}
+                    Служба: <code>{service.name || 'ScriptDeck'}</code> — {serviceLabel}
                     {service.message ? ` — ${service.message}` : ''}
                   </span>
                   {!service.installed ? (
@@ -643,6 +643,18 @@ export default function Deck() {
                   Windows запросит права администратора. Задания выполняются от низкопривилегированной
                   учётной записи службы.
                 </p>
+                <details>
+                  <summary>Управление службой из PowerShell или cmd</summary>
+                  <ul className="serviceCommands">
+                    <li><code>sc queryex {service.name || 'ScriptDeck'}</code> — состояние, PID и флаги</li>
+                    <li><code>sc stop {service.name || 'ScriptDeck'}</code> — остановить</li>
+                    <li><code>sc delete {service.name || 'ScriptDeck'}</code> — удалить (только остановленную)</li>
+                    <li><code>taskkill /PID &lt;PID&gt; /F</code> — снять зависший процесс службы</li>
+                  </ul>
+                  <p className="cronHelp">
+                    Полные инструкции, включая порядок действий при зависшей службе, — в разделе «Справка».
+                  </p>
+                </details>
               </>
             )}
             <div className="pref">

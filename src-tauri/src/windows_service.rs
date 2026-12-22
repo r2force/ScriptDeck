@@ -173,13 +173,23 @@ pub fn report_elevated_result(result: &Result<(), String>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
     };
+    let service = service_ops::SERVICE_NAME;
     let (title, message, icon) = match result {
         Ok(()) => (
-            "ScriptDeck",
-            "Операция со службой завершена успешно".to_owned(),
+            format!("ScriptDeck — служба {service}"),
+            format!(
+                "Служба \"{service}\" установлена и запущена.\n\n\
+                 Проверить состояние: sc queryex {service}\n\
+                 Остановить: sc stop {service}\n\
+                 Удалить: sc delete {service}"
+            ),
             MB_ICONINFORMATION,
         ),
-        Err(error) => ("ScriptDeck — ошибка службы", error.clone(), MB_ICONERROR),
+        Err(error) => (
+            format!("ScriptDeck — ошибка службы {service}"),
+            format!("{error}\n\nСлужба: {service}. Проверить состояние: sc queryex {service}"),
+            MB_ICONERROR,
+        ),
     };
     let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
@@ -511,7 +521,13 @@ fn write_service_log(message: &str) {
     let _guard = LOG_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _ = crate::append_log(&root.join("log/service.log"), message);
+    // Every line names the service: the log is read right before running
+    // `sc queryex`, and a line without the name would not say which service
+    // to look at.
+    let _ = crate::append_log(
+        &root.join("log/service.log"),
+        &format!("[{}] {message}", service_ops::SERVICE_NAME),
+    );
 }
 
 #[cfg(test)]

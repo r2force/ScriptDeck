@@ -71,6 +71,10 @@ export type ServiceStatus = {
   installed: boolean
   running: boolean
   message?: string | null
+  // The Windows service name (`ScriptDeck`). It is shown to the user and
+  // repeated in the logs so the service can be managed from PowerShell:
+  // sc queryex ScriptDeck, sc stop ScriptDeck, sc delete ScriptDeck.
+  name?: string
 }
 
 export const shellFromBackend = (shell: string): Shell =>
