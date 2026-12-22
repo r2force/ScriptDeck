@@ -221,11 +221,13 @@ export function Pad({
   onEdit: (item: Item) => void
   onMove: (from: number, to: number) => void
 }) {
-  const Icon = icons[item.icon]
+  const Icon = icons[item.icon] ?? icons[icons.length - 1]
+  // Цвет карточки — из поля `color` (оно сохраняется в deck.json), а не из номера значка.
+  const cardColor = (item.color >= 0 && item.color < colors.length) ? colors[item.color] : colors[0]
   return (
     <div
       className={'pad ' + (edit ? 'moving' : '')}
-      style={{ '--c': colors[item.icon] } as React.CSSProperties}
+      style={{ '--c': cardColor } as React.CSSProperties}
       draggable={edit}
       onDragStart={() => { dragging.current = index }}
       onDragOver={event => event.preventDefault()}
