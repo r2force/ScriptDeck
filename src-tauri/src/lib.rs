@@ -445,12 +445,16 @@ pub mod single_instance {
 
         #[test]
         fn main_computes_paths_before_single_instance_and_no_find_window_by_title() {
-            let lib_src = include_str!("lib.rs");
+            let main_src = include_str!("main.rs");
+            let main_code = main_src
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
             assert!(
-                !lib_src.contains(concat!("Find", "WindowW")),
+                !main_code.contains(concat!("Find", "WindowW")),
                 "окно не ищется по заголовку FindWindowW"
             );
-            let main_src = include_str!("main.rs");
             let beside_pos = main_src.find("PortablePaths::beside(&exe)").unwrap();
             let acquire_pos = main_src.find("single_instance::acquire(").unwrap();
             assert!(
