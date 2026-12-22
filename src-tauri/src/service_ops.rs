@@ -1497,7 +1497,7 @@ mod tests {
             .find("if install || uninstall {")
             .expect("блок --install-service в main.rs");
         let end = main_src[start..]
-            .find("    // The panel is a singleton:")
+            .find("if !scriptdeck::single_instance::acquire(")
             .map(|rel| start + rel)
             .expect("конец блока helper");
         let code: Vec<&str> = main_src[start..end]

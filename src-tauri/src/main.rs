@@ -417,11 +417,8 @@ fn main() {
             return;
         }
     }
-    // The panel is a singleton: a second window would only fight over the
-    // same deck.json. The second launch focuses the running window.
-    if !scriptdeck::single_instance::acquire() {
-        return;
-    }
+    // The panel is a singleton per portable folder (N-18): two windows over one
+    // deck.json fight over revisions, while another folder runs its own copy.
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => fatal(&format!("Не удалось определить путь к приложению: {error}")),
@@ -430,6 +427,9 @@ fn main() {
         Ok(paths) => paths,
         Err(error) => fatal(&error),
     };
+    if !scriptdeck::single_instance::acquire(&paths.root, &paths.temp) {
+        return;
+    }
     #[cfg(windows)]
     {
         // WebView2: pin the portable profile (and the bundled fixed
