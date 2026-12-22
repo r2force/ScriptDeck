@@ -257,36 +257,11 @@ jobs:
             Write-Host ('::error title=vm-run-guard-failed::' + $diag)
             exit 1
           }
+          # Step must end with an explicit exit code: the shell: powershell wrapper
+          # runs this file via powershell.exe -command ". '<file>'", and that entry
+          # point converts script exit codes other than 0/1 to 1 (verified on the
+          # runner: a child exiting 7 still made the step report exit code 1).
           exit 0
-      - name: Repro (temporary diagnostics) - old bare invocation of Mode Run
-        continue-on-error: true
-        shell: powershell
-        run: |
-          $psPath = Join-Path $env:GITHUB_WORKSPACE 'scripts/vm-acceptance.ps1'
-          $harnessPath = Join-Path $env:GITHUB_WORKSPACE 'target/debug/examples/vm_harness.exe'
-          $rootLab = Join-Path $env:RUNNER_TEMP 'vm-acceptance-lab-must-not-be-created'
-          $outA = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/repro-old-a'
-          $outB = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/repro-old-b'
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -ConfirmIsolatedVm -HarnessExe $harnessPath -Root $rootLab -OutputDir $outA
-          $codeA = $LASTEXITCODE
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -HarnessExe $harnessPath -Root $rootLab -OutputDir $outB
-          $codeB = $LASTEXITCODE
-          $rootMade = Test-Path -LiteralPath $rootLab
-          $msg = 'codeA=' + $codeA + ' codeB=' + $codeB + ' rootMade=' + [int]$rootMade
-          Write-Host ('::notice title=repro-old-bare::' + $msg)
-          if ($codeA -ne 2 -or $codeB -ne 2) { Write-Host ('::error title=repro-codes::' + $msg); exit 1 }
-          if (Test-Path -LiteralPath $rootLab) { Write-Host ('::error title=repro-root::' + $msg); exit 1 }
-      - name: Repro (temporary diagnostics) - wrapper exit-code semantics
-        continue-on-error: true
-        shell: powershell
-        run: |
-          $varExists = 'unknown'
-          try { $varExists = [string](Test-Path -LiteralPath variable:\LASTEXITCODE) } catch { $varExists = 'threw' }
-          powershell.exe -NoProfile -Command "exit 7"
-          $probe = $LASTEXITCODE
-          $varExists2 = 'unknown'
-          try { $varExists2 = [string](Test-Path -LiteralPath variable:\LASTEXITCODE) } catch { $varExists2 = 'threw' }
-          Write-Host ('::notice title=probe-wrapper::before=' + $varExists + ' childCmdExit7=' + $probe + ' after=' + $varExists2)
       - name: Upload vm-acceptance reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
