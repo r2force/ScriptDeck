@@ -1,10 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use chrono::Local;
 use deck_core::{load_deck, save_deck, Deck, PortablePaths};
-use deck_history::HistoryStore;
+use deck_history::{HistoryPage, RunDetails};
 use deck_runner::{RunManager, RunOutput};
 use deck_scheduler::CronExpression;
-use scriptdeck::{run_summary, windows_service};
+use scriptdeck::journal::{Journal, JournalStatus};
+use scriptdeck::{failed_record, run_record, windows_service};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
@@ -15,7 +16,7 @@ use uuid::Uuid;
 /// freeze the window. `run_button` is a real `async fn` for the same reason.
 struct AppState {
     paths: PortablePaths,
-    history: Result<HistoryStore, String>,
+    journal: Journal,
 }
 
 #[tauri::command(async)]
@@ -43,13 +44,93 @@ fn put_deck(state: tauri::State<'_, AppState>, deck: Deck) -> Result<u64, String
 }
 
 #[tauri::command(async)]
-fn get_runs(state: tauri::State<'_, AppState>) -> Result<deck_history::HistoryPage, String> {
+fn get_runs(state: tauri::State<'_, AppState>) -> Result<HistoryPage, String> {
+    state.journal.page(200)
+}
+
+/// Command text and output of one run. The UI asks for them when a record is
+/// expanded, so the journal list stays cheap and the ciphertext is only
+/// decrypted for what is on screen.
+#[tauri::command(async)]
+fn get_run_details(
+    state: tauri::State<'_, AppState>,
+    run_id: Uuid,
+) -> Result<Option<RunDetails>, String> {
+    state.journal.details(run_id)
+}
+
+#[tauri::command(async)]
+fn journal_status(state: tauri::State<'_, AppState>) -> JournalStatus {
+    state.journal.status()
+}
+
+/// The password itself is never logged: only the outcome.
+#[tauri::command(async)]
+fn journal_unlock(
+    state: tauri::State<'_, AppState>,
+    password: String,
+) -> Result<JournalStatus, String> {
+    match state.journal.unlock(&password) {
+        Ok(status) => {
+            log_app(&state.paths, "journal unlocked");
+            Ok(status)
+        }
+        Err(error) => {
+            log_app(&state.paths, &format!("journal unlock failed: {error}"));
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command(async)]
+fn journal_lock(state: tauri::State<'_, AppState>) -> JournalStatus {
+    log_app(&state.paths, "journal locked by the user");
+    state.journal.lock()
+}
+
+#[tauri::command(async)]
+fn journal_set_password(
+    state: tauri::State<'_, AppState>,
+    password: String,
+) -> Result<JournalStatus, String> {
+    state.journal.set_password(&password).map_err(|error| {
+        log_app(&state.paths, &format!("journal password failed: {error}"));
+        error
+    })
+}
+
+#[tauri::command(async)]
+fn journal_change_password(
+    state: tauri::State<'_, AppState>,
+    current: String,
+    next: String,
+) -> Result<JournalStatus, String> {
     state
-        .history
-        .as_ref()
-        .map_err(|error| error.clone())?
-        .list(200)
-        .map_err(|error| error.to_string())
+        .journal
+        .change_password(&current, &next)
+        .map_err(|error| {
+            log_app(&state.paths, &format!("journal password failed: {error}"));
+            error
+        })
+}
+
+/// Forgets the old password: the journal starts over with a fresh key. The
+/// old records are deleted, because their key is gone for good.
+#[tauri::command(async)]
+fn journal_reset(
+    state: tauri::State<'_, AppState>,
+    password: String,
+) -> Result<JournalStatus, String> {
+    match state.journal.reset(&password) {
+        Ok(status) => {
+            log_app(&state.paths, "journal reset: records removed");
+            Ok(status)
+        }
+        Err(error) => {
+            log_app(&state.paths, &format!("journal reset failed: {error}"));
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -118,9 +199,8 @@ async fn run_button(
             return Err(message);
         }
     };
-    // The journal keeps only the encrypted summary; stdout/stderr stay
-    // in the response for the current window. The log gets neither the
-    // command text nor the output — only the outcome (AGENTS.md).
+    // The log gets neither the command text nor the output — only the
+    // outcome (AGENTS.md). The journal keeps them, encrypted.
     log_app(
         &state.paths,
         &format!(
@@ -132,11 +212,18 @@ async fn run_button(
             result.timed_out
         ),
     );
-    if let Ok(history) = &state.history {
-        let summary = run_summary(&result, &button_meta.name, "Вручную", button_meta.shell);
-        if let Err(error) = history.record(&summary) {
-            log_app(&state.paths, &format!("History write failed: {error}"));
-        }
+    // The journal keeps the whole record — command, executed command and
+    // output — encrypted with the user's journal password. While the journal
+    // is locked the record waits in memory instead of being dropped.
+    state
+        .journal
+        .record(run_record(&result, &button_meta, "Вручную"));
+    let pending = state.journal.status().pending;
+    if pending > 0 {
+        log_app(
+            &state.paths,
+            &format!("journal locked: {pending} run(s) waiting for the password"),
+        );
     }
     Ok(result)
 }
@@ -156,6 +243,19 @@ fn service_status() -> windows_service::Status {
 
 #[tauri::command(async)]
 fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    // The service cannot ask for the journal password, so it must not be
+    // installed before the journal has one: install writes the sealed key the
+    // service reads. The settings page hides the button until then; this is
+    // the check that actually holds.
+    if !state.journal.status().password {
+        let message =
+            "Сначала задайте пароль журнала в настройках: служба пишет журнал и должна уметь его читать";
+        log_app(
+            &state.paths,
+            &service_log_line("install refused: journal password is not set"),
+        );
+        return Err(message.to_string());
+    }
     log_app(&state.paths, &service_log_line("install requested"));
     windows_service::request_elevation(&state.paths.root, true).map_err(|error| {
         log_app(
@@ -210,12 +310,7 @@ fn style_titlebar(window: &tauri::WebviewWindow) {
 /// also lands in the journal, so the failure survives a restart instead of
 /// living only in log/app.log.
 fn record_failure(state: &AppState, button: &deck_core::ScriptButton, source: &str, error: &str) {
-    let Ok(history) = &state.history else {
-        return;
-    };
-    if let Err(problem) = history.record(&scriptdeck::failed_summary(button, source, error)) {
-        log_app(&state.paths, &format!("History write failed: {problem}"));
-    }
+    state.journal.record(failed_record(button, source, error));
 }
 
 /// Every service-related log line carries the Windows service name: the log is
@@ -333,21 +428,25 @@ fn main() {
             std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &fixed_runtime);
         }
     }
-    let history = match HistoryStore::open(&paths.history_db(), &paths.history_key()) {
-        Ok(store) => Ok(store),
-        Err(error) => {
-            log_app(&paths, &format!("History disabled: {error}"));
-            Err(error.to_string())
-        }
-    };
+    // The journal opens only after the user enters its password (or, on a
+    // journal written before the password existed, right away). Until then
+    // `Journal` holds finished runs in memory and reports `locked: true`.
+    let journal = Journal::new(&paths);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { paths, history })
+        .manage(AppState { paths, journal })
         .manage(Arc::new(RunManager::default()))
         .invoke_handler(tauri::generate_handler![
             get_deck,
             put_deck,
             get_runs,
+            get_run_details,
+            journal_status,
+            journal_unlock,
+            journal_lock,
+            journal_set_password,
+            journal_change_password,
+            journal_reset,
             preview_cron,
             run_button,
             cancel_button,

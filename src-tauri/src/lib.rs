@@ -1,3 +1,4 @@
+pub mod journal_secret;
 pub mod service_ops;
 
 #[cfg(windows)]
@@ -20,7 +21,27 @@ pub mod windows_service {
 /// button, a missing working folder or a failed spawn. Without it those
 /// outcomes existed only in the text log and a scheduled task that never
 /// started left no trace in the journal.
-pub fn failed_summary(
+///
+/// Such a run has no output, but the command text is kept: the user still
+/// needs to know which command did not start.
+pub fn failed_record(
+    button: &deck_core::ScriptButton,
+    source: &str,
+    error: &str,
+) -> deck_history::RunRecord {
+    let summary = failed_summary(button, source, error);
+    let details = deck_history::RunDetails {
+        command: button.command.clone(),
+        executed_command: String::new(),
+        working_dir: button.working_dir.clone(),
+        stdout: String::new(),
+        stderr: String::new(),
+        output_truncated: false,
+    };
+    deck_history::RunRecord::with_details(summary, details)
+}
+
+fn failed_summary(
     button: &deck_core::ScriptButton,
     source: &str,
     error: &str,
@@ -49,10 +70,28 @@ fn shell_label(shell: deck_core::Shell) -> String {
     }
 }
 
-/// Builds the shared history row from a finished run. The command text
-/// and stdout/stderr are never copied into the summary: history is
-/// encrypted at rest and must not contain them (AGENTS.md, plan R9).
-pub fn run_summary(
+/// Builds the shared journal record from a finished run: the summary plus
+/// the details (command, executed command, working folder, stdout/stderr).
+/// The whole record is encrypted at rest with the journal key, so the
+/// command and its output never touch the disk in the clear.
+pub fn run_record(
+    result: &deck_runner::RunOutput,
+    button: &deck_core::ScriptButton,
+    source: &str,
+) -> deck_history::RunRecord {
+    let summary = run_summary(result, &button.name, source, button.shell);
+    let details = deck_history::RunDetails {
+        command: button.command.clone(),
+        executed_command: result.executed_command.clone(),
+        working_dir: button.working_dir.clone(),
+        stdout: result.stdout.clone(),
+        stderr: result.stderr.clone(),
+        output_truncated: result.output_truncated,
+    };
+    deck_history::RunRecord::with_details(summary, details)
+}
+
+fn run_summary(
     result: &deck_runner::RunOutput,
     button_name: &str,
     source: &str,
@@ -108,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_run_gets_a_journal_row_without_the_command() {
+    fn a_failed_run_keeps_its_command_only_in_the_details() {
         let button = deck_core::ScriptButton {
             id: uuid::Uuid::new_v4(),
             name: "Ночная копия".into(),
@@ -123,8 +162,9 @@ mod tests {
             enabled: true,
             elevated: false,
         };
-        let summary =
-            crate::failed_summary(&button, "Расписание", "Не удалось открыть рабочую папку");
+        let record =
+            crate::failed_record(&button, "Расписание", "Не удалось открыть рабочую папку");
+        let summary = record.summary;
         assert_eq!(summary.button_id, button.id);
         assert_eq!(summary.button_name, "Ночная копия");
         assert_eq!(summary.source, "Расписание");
@@ -134,8 +174,13 @@ mod tests {
         assert!(error.contains("рабочую папку"), "{error}");
         assert!(
             !error.contains("Remove-Item"),
-            "текст команды не должен попадать в журнал: {error}"
+            "текст команды не должен попадать в текст ошибки: {error}"
         );
+        // The command itself is stored, but only inside the details that the
+        // journal encrypts; the failure row has no output.
+        let details = record.details.expect("details are stored for failures");
+        assert_eq!(details.command, "Remove-Item C:\\ -Recurse");
+        assert!(details.stdout.is_empty() && details.stderr.is_empty());
     }
 
     /// Tauri executes a command declared as a plain `fn` on the main

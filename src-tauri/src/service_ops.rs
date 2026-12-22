@@ -399,6 +399,16 @@ pub fn install<T: Tool>(
         }
     }
 
+    // The service writes the journal with the key the application sealed for
+    // this machine; that key exists only after the user sets a journal
+    // password. Installing earlier would produce a service that runs the
+    // schedule but cannot record anything — refuse and say why.
+    if !crate::journal_secret::exists(&root) {
+        return Err("Сначала задайте пароль журнала в настройках ScriptDeck: \
+                    служба записывает журнал и должна уметь его читать"
+            .into());
+    }
+
     fs::create_dir_all(&layout.install_dir)
         .map_err(|e| format!("Не удалось подготовить каталог службы: {e}"))?;
     if let Err(e) = fs::copy(source_exe, layout.service_exe()) {
@@ -696,6 +706,15 @@ mod tests {
         }
     }
 
+    /// The install path requires the sealed journal key (the service writes
+    /// the journal). Its content is irrelevant here: only the presence is
+    /// checked before the service is registered.
+    fn with_journal_key(root: &Path) {
+        let path = crate::journal_secret::path(root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"sealed").unwrap();
+    }
+
     fn fast_waits() -> Waits {
         Waits {
             start_attempts: 3,
@@ -778,6 +797,7 @@ mod tests {
     #[test]
     fn failed_start_rolls_back_registration_and_files() {
         let dir = tempfile::tempdir().unwrap();
+        with_journal_key(dir.path());
         let source = dir.path().join("ScriptDeck.exe");
         fs::write(&source, b"exe").unwrap();
         let layout = test_layout(dir.path());
@@ -817,6 +837,7 @@ mod tests {
     #[test]
     fn start_accepted_but_never_running_rolls_back() {
         let dir = tempfile::tempdir().unwrap();
+        with_journal_key(dir.path());
         let source = dir.path().join("ScriptDeck.exe");
         fs::write(&source, b"exe").unwrap();
         let layout = test_layout(dir.path());
@@ -858,6 +879,23 @@ mod tests {
     }
 
     #[test]
+    fn install_refuses_without_a_journal_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("ScriptDeck.exe");
+        fs::write(&source, b"exe").unwrap();
+        let layout = test_layout(dir.path());
+        let tool = scripted_tool();
+        tool.set("query", "missing");
+        let err = install(&tool, dir.path(), &source, &layout, fast_waits()).unwrap_err();
+        assert!(err.contains("пароль журнала"), "{err}");
+        assert!(
+            !tool.calls().iter().any(|call| call.contains("create")),
+            "nothing is registered without a journal key: {:?}",
+            tool.calls()
+        );
+    }
+
+    #[test]
     fn install_refuses_a_different_registered_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("current-root");
@@ -876,6 +914,7 @@ mod tests {
     #[test]
     fn clean_install_reports_success_only_after_running() {
         let dir = tempfile::tempdir().unwrap();
+        with_journal_key(dir.path());
         let source = dir.path().join("ScriptDeck.exe");
         fs::write(&source, b"exe").unwrap();
         let layout = test_layout(dir.path());
@@ -1047,6 +1086,7 @@ mod tests {
     #[test]
     fn install_restricts_the_service_token_privileges() {
         let dir = tempfile::tempdir().unwrap();
+        with_journal_key(dir.path());
         let source = dir.path().join("ScriptDeck.exe");
         fs::write(&source, b"exe").unwrap();
         let layout = test_layout(dir.path());
