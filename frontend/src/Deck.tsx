@@ -737,6 +737,7 @@ export default function Deck() {
                   : 'Расписания сохраняются, но не выполняются, пока служба Windows не установлена и не запущена.'
                 : 'Расписания в демонстрационном режиме.'}
             </p>
+            {service.message && <p role="status">{service.message}</p>}
             {items.map(item => (
               <div className="pref" key={item.id}>
                 <button onClick={() => setDraft(item)}>

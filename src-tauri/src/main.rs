@@ -247,8 +247,8 @@ fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
 }
 
 #[tauri::command(async)]
-fn service_status() -> windows_service::Status {
-    windows_service::status()
+fn service_status(state: tauri::State<'_, AppState>) -> windows_service::Status {
+    windows_service::status(&state.paths.root)
 }
 
 #[tauri::command(async)]

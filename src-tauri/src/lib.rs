@@ -9,7 +9,7 @@ pub mod windows_service;
 pub mod windows_service {
     pub use crate::service_ops::Status;
 
-    pub fn status() -> Status {
+    pub fn status(_: &std::path::Path) -> Status {
         Status::error("Служба поддерживается только в Windows")
     }
 

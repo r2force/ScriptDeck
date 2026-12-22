@@ -114,10 +114,14 @@ fn query_state_api() -> Result<service_ops::ServiceState, String> {
     }
 }
 
-pub fn status() -> Status {
+pub fn status(root: &Path) -> Status {
     // service_status is polled every two seconds; never let sc.exe
     // flash a console window.
-    service_ops::status_with(&RealTool)
+    let base = service_ops::status_with(&RealTool);
+    match InstallLayout::program_files() {
+        Ok(layout) => service_ops::note_other_root(&layout, root, base),
+        Err(_) => base,
+    }
 }
 
 pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {

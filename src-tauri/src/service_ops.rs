@@ -257,6 +257,27 @@ fn read_marker(layout: &InstallLayout) -> Option<PathBuf> {
     }
 }
 
+/// Returns the data folder the installed service is bound to when that
+/// folder differs from `root` (N-09: after moving the portable folder the
+/// SCM status is still «работает», while the schedule is read from the old
+/// folder).
+pub fn bound_elsewhere(layout: &InstallLayout, root: &Path) -> Option<PathBuf> {
+    read_marker(layout).filter(|registered| !same_path(registered, root))
+}
+
+/// Adds the «Служба обслуживает другую папку: …» note to `Status.message`,
+/// preserving any message already there.
+pub fn note_other_root(layout: &InstallLayout, root: &Path, mut status: Status) -> Status {
+    if let Some(other) = bound_elsewhere(layout, root) {
+        let note = format!("Служба обслуживает другую папку: {}", other.display());
+        status.message = Some(match status.message.take() {
+            Some(existing) if !existing.is_empty() => format!("{existing}. {note}"),
+            _ => note,
+        });
+    }
+    status
+}
+
 /// Path comparison that survives canonicalisation differences and the
 /// case-insensitivity of Windows paths.
 pub fn same_path(a: &Path, b: &Path) -> bool {
@@ -1081,6 +1102,46 @@ mod tests {
         let err = verify_elevated_root(&app, &other).unwrap_err();
         assert!(err.contains("не совпадает"), "{err}");
         assert!(err.contains("операция отклонена"), "{err}");
+    }
+
+    #[test]
+    fn service_bound_to_an_old_folder_is_reported_even_while_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("NewPortable");
+        let old_root = dir.path().join("OldPortable");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&old_root).unwrap();
+        let layout = test_layout(dir.path());
+        fs::create_dir_all(&layout.install_dir).unwrap();
+        fs::write(layout.marker(), old_root.to_string_lossy().as_bytes()).unwrap();
+
+        assert_eq!(bound_elsewhere(&layout, &root), Some(old_root.clone()));
+
+        let tool = scripted_tool();
+        tool.set("query", "running");
+        let status = note_other_root(&layout, &root, status_with(&tool));
+        assert!(status.running, "служба в SCM действительно работает");
+        let message = status.message.unwrap_or_default();
+        assert!(
+            message.contains(&format!(
+                "Служба обслуживает другую папку: {}",
+                old_root.display()
+            )),
+            "{message}"
+        );
+
+        // Тот же каталог (с другим завершающим слэшем / регистром в пути) — не «другая папка».
+        assert_eq!(bound_elsewhere(&layout, &old_root), None);
+        assert_eq!(
+            bound_elsewhere(&layout, &old_root.join("")).map(|p| p.to_string_lossy().into_owned()),
+            None
+        );
+        let status = note_other_root(&layout, &old_root, status_with(&tool));
+        assert_eq!(status.message, None);
+
+        // Без маркера каталог привязки неизвестен — не выдумываем чужой путь.
+        fs::remove_file(layout.marker()).unwrap();
+        assert_eq!(bound_elsewhere(&layout, &root), None);
     }
 
     #[test]

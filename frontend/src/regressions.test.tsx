@@ -131,6 +131,15 @@ describe('отказы и проверка ввода',()=>{
     await mount()
     expect(await screen.findByText('Бэкап')).toBeInTheDocument()
   })
+  it('страница расписаний показывает предупреждение о службе из другой папки',async()=>{
+    const fake=backend()
+    invokeMock.mockImplementation((cmd:string,args?:{deck?:Wire})=>cmd==='service_status'
+      ? Promise.resolve({state:'running',installed:true,running:true,name:'ScriptDeck',message:'Служба обслуживает другую папку: C:\\OldSD'})
+      : fake.invoke(cmd,args))
+    await mount()
+    await ui.click(screen.getByRole('button',{name:'Расписание'}))
+    expect(await screen.findByText('Служба обслуживает другую папку: C:\\OldSD')).toBeInTheDocument()
+  })
   it('панель из резервной копии показывает баннер до явного сохранения',async()=>{
     const fake=backend({}, {recovered:true});invokeMock.mockImplementation(fake.invoke)
     await mount()
