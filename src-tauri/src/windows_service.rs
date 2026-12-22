@@ -9,7 +9,7 @@
 
 pub use crate::service_ops::Status;
 use crate::service_ops::{self, InstallLayout, Tool, ToolOutput, Waits, SERVICE_NAME};
-use deck_core::{load_deck, ScriptButton};
+use deck_core::{load_deck_detailed, ScriptButton};
 use deck_runner::RunManager;
 use deck_scheduler::dispatch::{Dispatcher, StartedRun};
 use deck_scheduler::ScheduledButton;
@@ -296,6 +296,10 @@ fn service_entry() -> Result<(), String> {
     // every expression once a second is wasted work. The stamp is
     // modification time plus size, which catches an atomic replace.
     let mut cached: Option<PanelCache> = None;
+    // Панель, прочитанная из `.bak`, может содержать уже выключенные кнопки
+    // пользователя (N-07): служба не запускает по ней расписания, пока
+    // пользователь не сохранит исправный `deck.json`.
+    let mut panel_recovered = false;
 
     while !stopping.load(Ordering::SeqCst) {
         // A reset of the journal in the application replaces the sealed key;
@@ -317,13 +321,31 @@ fn service_entry() -> Result<(), String> {
             // до следующего изменения файла.
             Some((known, result)) if *known == stamp && result.is_ok() => result.clone(),
             _ => {
-                let result = load_deck(&deck_path);
+                let result = load_deck_detailed(&deck_path);
                 cached = Some((stamp, result.clone()));
                 result
             }
         };
         match current {
-            Ok(deck) => {
+            Ok(loaded) if loaded.recovered => {
+                if !panel_recovered {
+                    write_service_log(
+                        "Панель восстановлена из резервной копии: расписания не запускаются, \
+                         пока панель не сохранена пользователем",
+                    );
+                    panel_recovered = true;
+                }
+                last_deck_error = None;
+                // Забыть уже накопленные слоты, чтобы после сохранения старые
+                // расписания не всплыли в окне догона.
+                scheduler.poll(&[], chrono::Local::now());
+            }
+            Ok(loaded) => {
+                if panel_recovered {
+                    write_service_log("Панель сохранена пользователем: расписания снова активны");
+                    panel_recovered = false;
+                }
+                let deck = loaded.deck;
                 last_deck_error = None;
                 let now = chrono::Local::now();
                 let buttons: Vec<ScheduledButton> = deck
@@ -565,7 +587,7 @@ fn record_failure(
 /// that belongs to it. Clippy objected to the inline tuple: it is a named
 /// concept, not an accident.
 type PanelStamp = Option<(SystemTime, u64)>;
-type PanelCache = (PanelStamp, Result<deck_core::Deck, String>);
+type PanelCache = (PanelStamp, Result<deck_core::Loaded, String>);
 
 fn write_service_log(message: &str) {
     static LOG_LOCK: Mutex<()> = Mutex::new(());

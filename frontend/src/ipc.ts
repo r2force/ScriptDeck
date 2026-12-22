@@ -88,7 +88,14 @@ export const shellFromBackend = (shell: string): Shell =>
 export const shellToBackend = (shell: Shell): string =>
   shell === 'cmd' ? 'cmd' : 'powershell'
 
-export const getDeck = () => invoke<Deck>('get_deck')
+// Ответ get_deck: панель и признак того, что она прочитана из `.json.bak`
+// из-за повреждения `deck.json` (N-07).
+export type LoadedDeck = {
+  deck: Deck
+  recovered: boolean
+}
+
+export const getDeck = () => invoke<LoadedDeck>('get_deck')
 
 export const putDeck = (deck: Deck) => invoke<number>('put_deck', { deck })
 

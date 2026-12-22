@@ -16,16 +16,17 @@ const button={id:'11111111-1111-1111-1111-111111111111',name:'Бэкап',icon:0
 const lockedJournal={password:true,legacy:false,unlocked:false,pending:0,error:null}
 type Wire={version:number;revision:number;columns:number;rows:number;buttonSize:number;buttons:(typeof button)[]}
 
-function backend(patch:Partial<typeof button>={}){
+function backend(patch:Partial<typeof button>={},opts:{recovered?:boolean}={}){
   let stored:Wire={version:1,revision:1,columns:4,rows:2,buttonSize:100,buttons:[{...button,...patch}]}
+  let recovered=opts.recovered??false
   const invoke=(cmd:string,args?:{deck?:Wire}):Promise<unknown>=>{
-    if(cmd==='get_deck')return Promise.resolve(structuredClone(stored))
+    if(cmd==='get_deck')return Promise.resolve({deck:structuredClone(stored),recovered})
     if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0,locked:true})
     if(cmd==='journal_status')return Promise.resolve({...lockedJournal})
     if(cmd==='journal_reset')return Promise.resolve({...lockedJournal})
     if(cmd==='service_status')return Promise.resolve({installed:false,running:false})
     if(cmd==='preview_cron')return new Promise(()=>{})
-    if(cmd==='put_deck'){stored={...structuredClone(args!.deck!),revision:stored.revision+1};return Promise.resolve(stored.revision)}
+    if(cmd==='put_deck'){stored={...structuredClone(args!.deck!),revision:stored.revision+1};recovered=false;return Promise.resolve(stored.revision)}
     if(cmd==='run_button')return new Promise(()=>{})
     return Promise.resolve(null)
   }
@@ -129,5 +130,15 @@ describe('отказы и проверка ввода',()=>{
     const fake=backend({icon:200});invokeMock.mockImplementation(fake.invoke)
     await mount()
     expect(await screen.findByText('Бэкап')).toBeInTheDocument()
+  })
+  it('панель из резервной копии показывает баннер до явного сохранения',async()=>{
+    const fake=backend({}, {recovered:true});invokeMock.mockImplementation(fake.invoke)
+    await mount()
+    expect(await screen.findByText(/Панель восстановлена из резервной копии/)).toBeInTheDocument()
+    expect(calls('put_deck')).toHaveLength(0)
+    await ui.click(screen.getByRole('button',{name:'Настроить'}))
+    fireEvent.change(screen.getByLabelText('Столбцов'),{target:{value:'5'}})
+    await waitFor(()=>expect(calls('put_deck').length).toBeGreaterThanOrEqual(1))
+    await waitFor(()=>expect(screen.queryByText(/Панель восстановлена из резервной копии/)).not.toBeInTheDocument())
   })
 })

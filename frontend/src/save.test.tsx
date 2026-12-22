@@ -47,7 +47,7 @@ function backend(initial:Partial<WireDeck>={}){
   const invoke=(cmd:string,args?:{deck?:WireDeck;buttonId?:string})=>{
     switch(cmd){
       case 'get_deck':
-        return Promise.resolve(clone(stored))
+        return Promise.resolve({deck:clone(stored),recovered:false})
       case 'get_runs':
         return Promise.resolve({rows:[],skipped:0})
       case 'service_status':

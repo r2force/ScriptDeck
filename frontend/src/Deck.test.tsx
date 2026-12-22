@@ -124,7 +124,7 @@ describe('reported regressions',()=>{
 describe('journal from the encrypted store',()=>{
   it('renders rows from get_runs and expands the summary inline, not in a dialog',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_deck')return Promise.resolve({deck:deckFixture,recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[summaryFixture],skipped:0,locked:false})
       if(cmd==='journal_status')return Promise.resolve(unlockedJournal)
       if(cmd==='get_run_details')return Promise.resolve(detailsFixture)
@@ -146,7 +146,7 @@ describe('journal from the encrypted store',()=>{
   it('asks for the journal password before showing any row',async()=>{
     const passwords:string[]=[]
     invokeMock.mockImplementation((cmd:string,args?:{password?:string})=>{
-      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_deck')return Promise.resolve({deck:{...deckFixture,buttons:[]},recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[summaryFixture],skipped:0,locked:false})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       if(cmd==='journal_status')return Promise.resolve(passwords.length?unlockedJournal:lockedJournal)
@@ -175,7 +175,7 @@ describe('journal from the encrypted store',()=>{
 
   it('hides the service install button until the journal has a password',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_deck')return Promise.resolve({deck:{...deckFixture,buttons:[]},recovered:false})
       if(cmd==='journal_status')return Promise.resolve({...lockedJournal,password:false})
       if(cmd==='service_status')return Promise.resolve({state:'missing',installed:false,running:false,name:'ScriptDeck'})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0,locked:true})
@@ -191,7 +191,7 @@ describe('journal from the encrypted store',()=>{
   it('saves the administrator flag of a button',async()=>{
     const put:unknown[]=[]
     invokeMock.mockImplementation((cmd:string,args?:{deck?:unknown})=>{
-      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_deck')return Promise.resolve({deck:deckFixture,recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='put_deck'){put.push(args?.deck);return Promise.resolve(8)}
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false,name:'ScriptDeck'})
@@ -214,7 +214,7 @@ describe('journal from the encrypted store',()=>{
 
   it('refuses to schedule an administrator button',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[{...deckFixture.buttons[0],elevated:true}]})
+      if(cmd==='get_deck')return Promise.resolve({deck:{...deckFixture,buttons:[{...deckFixture.buttons[0],elevated:true}]},recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false,name:'ScriptDeck'})
       return Promise.resolve(1)
@@ -237,7 +237,7 @@ describe('journal from the encrypted store',()=>{
     const put:unknown[]=[]
     const twoButtons={...deckFixture,buttons:[...deckFixture.buttons,{...deckFixture.buttons[0],id:'33333333-3333-3333-3333-333333333333',name:'Логи'}]}
     invokeMock.mockImplementation((cmd:string,args?:{deck?:unknown})=>{
-      if(cmd==='get_deck')return Promise.resolve(twoButtons)
+      if(cmd==='get_deck')return Promise.resolve({deck:twoButtons,recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='put_deck'){put.push(args?.deck);return Promise.resolve(8)}
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
@@ -260,7 +260,7 @@ describe('journal from the encrypted store',()=>{
 
   it('reports unreadable journal rows instead of an empty journal',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_deck')return Promise.resolve({deck:{...deckFixture,buttons:[]},recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:3,locked:false})
       if(cmd==='journal_status')return Promise.resolve(unlockedJournal)
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
@@ -283,7 +283,7 @@ describe('run without modal windows',()=>{
   it('shows a running run inline and never opens a dialog',async()=>{
     let resolveRun:(value:unknown)=>void=()=>{}
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_deck')return Promise.resolve({deck:deckFixture,recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'running',installed:true,running:true})
       if(cmd==='run_button')return new Promise(resolve=>{resolveRun=resolve})
@@ -321,7 +321,7 @@ describe('examples',()=>{
 describe('debounced save',()=>{
   it('coalesces rapid panel edits into a single put_deck call',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_deck')return Promise.resolve({deck:deckFixture,recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       return Promise.resolve(1)
@@ -370,7 +370,7 @@ describe('cron field',()=>{
 
   it('highlights what the backend rejects and blocks saving',async()=>{
     invokeMock.mockImplementation((cmd:string,args?:{expression?:string})=>{
-      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_deck')return Promise.resolve({deck:{...deckFixture,buttons:[]},recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       if(cmd==='preview_cron')return args?.expression?.includes('99')
@@ -393,7 +393,7 @@ describe('cron field',()=>{
 
   it('stores the template cron with enabled=true after the schedule box is checked',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_deck')return Promise.resolve({deck:{...deckFixture,buttons:[]},recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       if(cmd==='preview_cron')return Promise.resolve(['2026-05-18T20:00:00+03:00'])
@@ -423,7 +423,7 @@ describe('cron field',()=>{
 
   it('keeps the schedule stored but disabled when the box is left unchecked',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_deck')return Promise.resolve({deck:{...deckFixture,buttons:[]},recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       if(cmd==='preview_cron')return Promise.resolve(['2026-05-18T20:00:00+03:00'])
@@ -448,7 +448,7 @@ describe('cron field',()=>{
 
   it('does not add a schedule to an existing button that has none',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
-      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_deck')return Promise.resolve({deck:deckFixture,recovered:false})
       if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       return Promise.resolve(1)

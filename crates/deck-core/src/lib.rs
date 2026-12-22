@@ -288,22 +288,43 @@ fn read_error(path: &Path) -> String {
     }
 }
 
+/// Результат чтения панели: сама панель и признак того, что `deck.json` был
+/// повреждён и панель прочитана из резервной копии `.json.bak` (N-07).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Loaded {
+    pub deck: Deck,
+    pub recovered: bool,
+}
+
 pub fn load_deck(path: &Path) -> Result<Deck, String> {
+    load_deck_detailed(path).map(|loaded| loaded.deck)
+}
+
+/// Читает панель и сообщает, восстановлена ли она из резервной копии.
+/// Восстановление ничего не пишет на диск: служба и окно должны увидеть
+/// признак `recovered`, чтобы не запускать устаревшие расписания молча.
+pub fn load_deck_detailed(path: &Path) -> Result<Loaded, String> {
     if !path.exists() {
-        return Ok(Deck::default());
+        return Ok(Loaded {
+            deck: Deck::default(),
+            recovered: false,
+        });
     }
     if let Some(deck) = read_valid(path) {
-        return Ok(deck);
+        return Ok(Loaded {
+            deck,
+            recovered: false,
+        });
     }
     // The stored JSON is invalid: recover from the backup written by the
     // previous successful save, without touching the disk.
-    let backup = path.with_extension("json.bak");
-    if backup.exists() {
-        if let Some(deck) = read_valid(&backup) {
-            return Ok(deck);
-        }
-    }
-    Err(read_error(path))
+    read_valid(&path.with_extension("json.bak"))
+        .map(|deck| Loaded {
+            deck,
+            recovered: true,
+        })
+        .ok_or_else(|| read_error(path))
 }
 
 /// Saves the panel atomically under a cross-process lock and checks the
@@ -725,6 +746,41 @@ mod tests {
             "the corrupt file is kept for diagnostics"
         );
         assert!(read_valid(&path).is_some());
+    }
+
+    #[test]
+    fn detailed_load_reports_recovery_until_the_panel_is_saved_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let mut deck = valid_deck();
+        save_deck(&path, &deck).unwrap(); // deck.json rev 1
+        deck.revision = 1;
+        save_deck(&path, &deck).unwrap(); // deck.json rev 2, deck.json.bak rev 1
+        let loaded = load_deck_detailed(&path).unwrap();
+        assert!(!loaded.recovered);
+        assert_eq!(loaded.deck.revision, 2);
+
+        fs::write(&path, b"{broken json").unwrap();
+        let loaded = load_deck_detailed(&path).unwrap();
+        assert!(
+            loaded.recovered,
+            "чтение из .bak должно ставить recovered=true"
+        );
+        assert_eq!(loaded.deck.revision, 1);
+        // Старый load_deck по-прежнему возвращает читаемую копию.
+        assert_eq!(load_deck(&path).unwrap(), loaded.deck);
+
+        // Явное сохранение восстанавливает читаемый deck.json.
+        save_deck(&path, &loaded.deck).unwrap();
+        let after = load_deck_detailed(&path).unwrap();
+        assert!(!after.recovered);
+        assert_eq!(after.deck.buttons.len(), loaded.deck.buttons.len());
+
+        // Отсутствующий deck.json — пустая новая панель, а не восстановление.
+        let missing = dir.path().join("fresh.json");
+        let fresh = load_deck_detailed(&missing).unwrap();
+        assert!(!fresh.recovered);
+        assert_eq!(fresh.deck, Deck::default());
     }
 
     #[test]

@@ -20,11 +20,21 @@ struct AppState {
 }
 
 #[tauri::command(async)]
-fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> {
-    load_deck(&state.paths.deck_file()).map_err(|error| {
-        log_app(&state.paths, &format!("deck load failed: {error}"));
-        error
-    })
+fn get_deck(state: tauri::State<'_, AppState>) -> Result<deck_core::Loaded, String> {
+    deck_core::load_deck_detailed(&state.paths.deck_file())
+        .map(|loaded| {
+            if loaded.recovered {
+                log_app(
+                    &state.paths,
+                    "deck.json unreadable: serving panel from backup (recovered)",
+                );
+            }
+            loaded
+        })
+        .map_err(|error| {
+            log_app(&state.paths, &format!("deck load failed: {error}"));
+            error
+        })
 }
 
 /// Persists the panel, checking the expected revision and returning the

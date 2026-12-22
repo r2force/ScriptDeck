@@ -50,6 +50,8 @@ export default function Deck() {
   const [rows, setRows] = useState(demoMode ? Number(localStorage.getItem('demo-rows')) || 2 : 2)
   const [buttonSize, setButtonSize] = useState(demoMode ? Number(localStorage.getItem('demo-size')) || 100 : 100)
   const [loaded, setLoaded] = useState(demoMode)
+  // Панель прочитана из `.bak` после повреждения `deck.json` (N-07).
+  const [recovered, setRecovered] = useState(false)
   const [notice, setNotice] = useState('')
   // Валидность черновика расписания сообщает CronField: проверяет её Rust
   // через preview_cron, поэтому второго валидатора в UI нет.
@@ -138,9 +140,10 @@ export default function Deck() {
     if (!nativeApp) return
     let live = true
     getDeck()
-      .then(deck => {
+      .then(loadedPanel => {
         if (!live) return
-        applyDeck(deck)
+        applyDeck(loadedPanel.deck)
+        setRecovered(loadedPanel.recovered)
         setLoaded(true)
       })
       .catch(e => setNotice('Не удалось загрузить панель: ' + String(e)))
@@ -215,6 +218,8 @@ export default function Deck() {
           saveErrorRef.current = null
           setSaveError(null)
           setConflict(false)
+          // После успешной записи исправный `deck.json` снова на месте.
+          setRecovered(false)
         }, (error: unknown) => {
           if (lastQueuedRef.current === signature) lastQueuedRef.current = lastSavedRef.current
           const message = String(error)
@@ -400,7 +405,13 @@ export default function Deck() {
   // panel instead of overwriting the other window's changes.
   function reloadPanel() {
     getDeck()
-      .then(deck => { applyDeck(deck); setNotice(''); saveErrorRef.current = null; setSaveError(null) })
+      .then(loadedPanel => {
+        applyDeck(loadedPanel.deck)
+        setRecovered(loadedPanel.recovered)
+        setNotice('')
+        saveErrorRef.current = null
+        setSaveError(null)
+      })
       .catch(e => setNotice('Не удалось загрузить панель: ' + String(e)))
   }
 
@@ -662,6 +673,13 @@ export default function Deck() {
             </select>
           )}
         </div>
+
+        {recovered && (
+          <p role="alert">
+            Панель восстановлена из резервной копии: основной файл панели повреждён.
+            Расписания службы не выполняются, пока вы не сохраните панель.
+          </p>
+        )}
 
         {page === 0 && (
           <>
