@@ -104,8 +104,9 @@ impl Sha256 {
         let block = self.buffer;
         compress(&mut self.state, &block);
         let mut out = [0u8; 32];
-        for (chunk, word) in out.chunks_exact_mut(4).zip(self.state.iter()) {
-            chunk.copy_from_slice(&word.to_be_bytes());
+        let (words, _) = out.as_chunks_mut::<4>();
+        for (chunk, word) in words.iter_mut().zip(self.state.iter()) {
+            *chunk = word.to_be_bytes();
         }
         out
     }
@@ -120,8 +121,9 @@ impl Sha256 {
 #[allow(clippy::needless_range_loop)]
 fn compress(state: &mut [u32; 8], block: &[u8; BLOCK]) {
     let mut w = [0u32; 64];
-    for (word, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
-        *word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    let (words, _) = block.as_chunks::<4>();
+    for (word, chunk) in w.iter_mut().take(16).zip(words.iter()) {
+        *word = u32::from_be_bytes(*chunk);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
