@@ -20,6 +20,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    # Elevated runs go through ShellExecuteExW (runas) and need the shell verb
+    # plus the window constants for a hidden console.
+    "Win32_UI_Shell",
+    "Win32_UI",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
