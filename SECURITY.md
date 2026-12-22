@@ -32,7 +32,8 @@ Consequences worth spelling out:
 
 - The journal stores the command, the working folder, stdout and stderr of every
   run, encrypted with AES-256-GCM. The data key is wrapped with a key derived
-  from the user's journal password (Argon2id, 19 MiB, 2 passes); the password
+  from the user's journal password (PBKDF2-HMAC-SHA256, 600 000 iterations, random
+  salt); the password
   itself is never stored. A wrong password is rejected, and a copy of the folder
   taken to another computer cannot be read without it.
 - The scheduler service cannot type the password, so the application seals the

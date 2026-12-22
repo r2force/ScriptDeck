@@ -7,8 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  # Formatting is a one-line check: the multi-step annotation dance this job
-  # used to carry (base64 patch chunks as annotations) is not needed any more.
+  # Formatting is a one-line check.
   format:
     runs-on: ubuntu-latest
     steps:
@@ -17,6 +16,17 @@ jobs:
         run: |
           rustup component add rustfmt --toolchain "$(rustup show active-toolchain | cut -d' ' -f1)"
           cargo fmt --all -- --check
+      # A red check has to say what to change even when the job log cannot be
+      # opened (fork runs, log retention): the diff is repeated as an
+      # annotation, which the pull request shows next to the check.
+      - name: publish the formatting diff
+        if: failure()
+        run: |
+          diff=$(cargo fmt --all -- --check 2>&1 || true)
+          diff="${diff//'%'/%25}"
+          diff="${diff//$'\r'/%0D}"
+          diff="${diff//$'\n'/%0A}"
+          echo "::error title=rustfmt::$diff"
 
   # Cheap dependency check: allowed to fail without blocking the build, but a
   # known vulnerable package shows up as a red check (F-17).
