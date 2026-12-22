@@ -277,16 +277,19 @@ fn service_entry() -> Result<(), String> {
     let manager = Arc::new(RunManager::default());
     let mut scheduler = Scheduler::default();
     let mut dispatcher = Dispatcher::new(4);
-    let history = match deck_history::HistoryStore::open(
-        &root.join("data/history.db"),
-        &root.join("data/history.key"),
-    ) {
-        Ok(store) => Some(Arc::new(store)),
-        Err(error) => {
-            write_service_log(&format!("History disabled: {error}"));
-            None
-        }
-    };
+    // The journal is encrypted with the key the application sealed for this
+    // machine (the user's password never reaches the service). The sealed
+    // file changes when the user resets the journal, hence the stamp: the
+    // store is reopened on the next tick instead of writing rows nobody can
+    // read.
+    let mut journal_stamp = journal_stamp_now(&root);
+    let mut history = open_journal(&root);
+    if history.is_none() {
+        write_service_log(
+            "Journal disabled: no sealed journal key. Set the journal password in ScriptDeck \
+             and reinstall the service to record scheduled runs.",
+        );
+    }
     let deck_path = root.join("config/deck.json");
     let mut last_deck_error: Option<String> = None;
     // The panel is re-read only when the file actually changed: parsing
@@ -295,6 +298,18 @@ fn service_entry() -> Result<(), String> {
     let mut cached: Option<PanelCache> = None;
 
     while !stopping.load(Ordering::SeqCst) {
+        // A reset of the journal in the application replaces the sealed key;
+        // pick it up before the next run writes a row.
+        let current_journal_stamp = journal_stamp_now(&root);
+        if current_journal_stamp != journal_stamp {
+            journal_stamp = current_journal_stamp;
+            history = open_journal(&root);
+            write_service_log(if history.is_some() {
+                "Journal key changed: reopened"
+            } else {
+                "Journal key changed: journal unavailable"
+            });
+        }
         let stamp = file_stamp(&deck_path);
         let current = match &cached {
             Some((known, result)) if *known == stamp => result.clone(),
@@ -370,13 +385,12 @@ fn service_entry() -> Result<(), String> {
                                     result.cancelled
                                 ));
                                 if let Some(history) = &history {
-                                    let summary = crate::run_summary(
+                                    let record = crate::run_record(
                                         &result,
-                                        &button.name,
+                                        button,
                                         "Расписание",
-                                        button.shell,
                                     );
-                                    if let Err(error) = history.record(&summary) {
+                                    if let Err(error) = history.record(&record) {
                                         write_service_log(&format!(
                                             "History write failed: {error}"
                                         ));
@@ -499,6 +513,32 @@ fn prepare_root() -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// Opens the journal with the key sealed for the service. A missing or
+/// unreadable key disables the journal for this process; the service keeps
+/// running, because a broken journal must not stop the schedule.
+fn open_journal(root: &Path) -> Option<Arc<deck_history::HistoryStore>> {
+    let key = match crate::journal_secret::read(root) {
+        Ok(key) => key,
+        Err(error) => {
+            write_service_log(&format!("Journal key unavailable: {error}"));
+            return None;
+        }
+    };
+    match deck_history::HistoryStore::open(&root.join("data/history.db"), key) {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            write_service_log(&format!("Journal disabled: {error}"));
+            None
+        }
+    }
+}
+
+/// Stamp of the sealed key: modification time and size, so a replaced key is
+/// noticed without reading and unprotecting it on every tick.
+fn journal_stamp_now(root: &Path) -> Option<(SystemTime, u64)> {
+    file_stamp(&crate::journal_secret::path(root))
+}
+
 /// Writes the journal row of a run that did not produce a result. The
 /// service has its own error path, so a nightly task that fails every time
 /// is visible in the UI journal, not only in log/service.log.
@@ -511,7 +551,7 @@ fn record_failure(
     let Some(history) = history else {
         return;
     };
-    if let Err(problem) = history.record(&crate::failed_summary(button, source, error)) {
+    if let Err(problem) = history.record(&crate::failed_record(button, source, error)) {
         write_service_log(&format!("History write failed: {problem}"));
     }
 }
