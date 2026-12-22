@@ -41,8 +41,10 @@ export default function Deck() {
   const [journal, setJournal] = useState<Log[]>(demoMode ? demoJournal : [])
   // Сколько записей журнала не удалось расшифровать (потерян ключ, порча).
   const [skippedRuns, setSkippedRuns] = useState(0)
-  const [lastRun, setLastRun] = useState<Log | null>(null)
-  const [runningIds, setRunningIds] = useState<Record<number, boolean>>({})
+  // Запуски этой сессии по кнопке (ключ — nativeId кнопки в native-режиме):
+  // одновременно выполняются разные кнопки, и у каждой свой результат и «Остановить».
+  const [runs, setRuns] = useState<Record<string, Log>>({})
+  const activeRunKeys = useRef<Set<string>>(new Set())
   const [openEntry, setOpenEntry] = useState<string | null>(null)
   const [draft, setDraft] = useState<Item | null>(null)
   const [filter, filterBy] = useState('Все')
@@ -98,10 +100,10 @@ export default function Deck() {
   const saveTail = useRef<Promise<unknown>>(Promise.resolve())
   const saveErrorRef = useRef<string | null>(null)
   const itemsRef = useRef(items)
-  const demoTimer = useRef<number | null>(null)
+  const demoTimers = useRef<Record<string, number>>({})
   useEffect(() => { itemsRef.current = items }, [items])
   useEffect(() => () => {
-    if (demoTimer.current) window.clearTimeout(demoTimer.current)
+    Object.values(demoTimers.current).forEach(timer => window.clearTimeout(timer))
   }, [])
 
   // Apply a panel that came from the backend (initial load or an explicit
@@ -473,16 +475,35 @@ export default function Deck() {
     }
   }
 
+  function runSlotKey(item: Item) {
+    return item.nativeId ?? `item-${item.id}`
+  }
+
+  function putRun(slot: string, log: Log) {
+    setRuns(current => ({ ...current, [slot]: log }))
+  }
+
   // Runs never open a dialog: the result appears inline in the panel
   // (user complaint 3), the journal keeps the encrypted summary.
   async function start(item: Item) {
-    if (runningIds[item.id]) return
-    if (item.ask && !(await ask(`Запустить «${item.name}»?`))) return
-    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const slot = runSlotKey(item)
+    // N-08: нажатие на выполняющуюся кнопку не молчит: сообщаем пользователю,
+    // что запуск уже идёт, и не отправляем повторный run_button.
+    // Проверка по ref срабатывает и на два быстрых клика подряд до перерисовки.
+    if (activeRunKeys.current.has(slot)) {
+      setNotice(`Кнопка «${item.name}» уже выполняется. Результат появится ниже, остановить её можно кнопкой «Остановить».`)
+      return
+    }
     if (!nativeApp) {
+      activeRunKeys.current.add(slot)
+      if (item.ask && !(await ask(`Запустить «${item.name}»?`))) {
+        activeRunKeys.current.delete(slot)
+        return
+      }
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`
       const activity: Log = {
         key: `demo-run-${stamp}`,
-        nativeId: undefined,
+        nativeId: item.nativeId,
         name: item.name,
         icon: item.icon,
         time: new Date().toLocaleString('ru-RU'),
@@ -491,15 +512,17 @@ export default function Deck() {
         duration: '—',
         shellName: item.shell,
         source: 'Вручную',
+        command: item.command,
         running: true,
       }
-      setLastRun(activity)
-      if (demoTimer.current) window.clearTimeout(demoTimer.current)
-      demoTimer.current = window.setTimeout(() => {
-        setLastRun(current =>
-          current && current.key === activity.key
-            ? { ...activity, running: false, result: 'Успешно', duration: '2,0', exitCode: 0, stdout: 'Демонстрационный запуск', stderr: '' }
+      putRun(slot, activity)
+      if (demoTimers.current[slot]) window.clearTimeout(demoTimers.current[slot])
+      demoTimers.current[slot] = window.setTimeout(() => {
+        setRuns(current =>
+          current[slot]?.key === activity.key
+            ? { ...current, [slot]: { ...activity, running: false, result: 'Успешно', duration: '2,0', exitCode: 0, stdout: 'Демонстрационный запуск', stderr: '' } }
             : current)
+        activeRunKeys.current.delete(slot)
       }, 2000)
       return
     }
@@ -507,6 +530,12 @@ export default function Deck() {
       setNotice('Сначала сохраните кнопку.')
       return
     }
+    activeRunKeys.current.add(slot)
+    if (item.ask && !(await ask(`Запустить «${item.name}»?`))) {
+      activeRunKeys.current.delete(slot)
+      return
+    }
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`
     // Запускается только подтверждённая версия: пока запись в пути, ждём её,
     // а после отказа запуск отменяется, чтобы не исполнить прежнюю команду.
     flushSave.current()
@@ -516,6 +545,7 @@ export default function Deck() {
       /* текст ошибки уже показан баннером */
     }
     if (saveErrorRef.current) {
+      activeRunKeys.current.delete(slot)
       setNotice('Изменения не сохранены — запуск отменён. Повторите сохранение.')
       return
     }
@@ -530,10 +560,10 @@ export default function Deck() {
       duration: '—',
       shellName: item.shell,
       source: 'Вручную',
+      command: item.command,
       running: true,
     }
-    setLastRun(activity)
-    setRunningIds(state => ({ ...state, [item.id]: true }))
+    putRun(slot, activity)
     runButton(item.nativeId, revisionRef.current)
       .then(result => {
         const status = result.cancelled
@@ -541,42 +571,54 @@ export default function Deck() {
           : result.timedOut || result.error || result.exitCode !== 0
             ? 'Ошибка'
             : 'Успешно'
-        setLastRun(current =>
-          current && current.key === activity.key
+        // Обновляем только слот ЭТОЙ кнопки и только наш запуск в нём: параллельный
+        // запуск другой кнопки хранится в своём слоте и не затирается.
+        setRuns(current =>
+          current[slot]?.key === activity.key
             ? {
-                ...activity,
-                running: false,
-                result: status,
-                duration: (result.durationMs / 1000).toFixed(1),
-                command: result.executedCommand,
-                stdout: result.stdout,
-                stderr: result.stderr,
-                exitCode: result.exitCode,
-                error: result.error,
-                timedOut: result.timedOut,
+                ...current,
+                [slot]: {
+                  ...activity,
+                  running: false,
+                  result: status,
+                  duration: (result.durationMs / 1000).toFixed(1),
+                  command: result.executedCommand,
+                  stdout: result.stdout,
+                  stderr: result.stderr,
+                  outputTruncated: result.outputTruncated,
+                  exitCode: result.exitCode,
+                  error: result.error,
+                  timedOut: result.timedOut,
+                },
               }
             : current)
       })
       .catch(e => {
-        setLastRun(current =>
-          current && current.key === activity.key
-            ? { ...activity, running: false, result: 'Ошибка', error: String(e) }
+        setRuns(current =>
+          current[slot]?.key === activity.key
+            ? { ...current, [slot]: { ...activity, running: false, result: 'Ошибка', error: String(e) } }
             : current)
       })
       .finally(() => {
-        setRunningIds(state => {
-          const next = { ...state }
-          delete next[item.id]
-          return next
-        })
+        activeRunKeys.current.delete(slot)
       })
   }
 
   function stop(log: Log | null | undefined) {
-    if (!log?.nativeId) {
-      // Demo run: mark it cancelled locally.
-      if (demoTimer.current) window.clearTimeout(demoTimer.current)
-      setLastRun(current => (current ? { ...current, running: false, result: 'Отменено', duration: '—' } : current))
+    if (!log) return
+    if (!log.nativeId) {
+      // Demo run: cancel only the run the button belongs to.
+      setRuns(current => {
+        const entry = Object.entries(current).find(([, value]) => value.key === log.key)
+        if (!entry) return current
+        const [slot, currentLog] = entry
+        if (demoTimers.current[slot]) {
+          window.clearTimeout(demoTimers.current[slot])
+          delete demoTimers.current[slot]
+        }
+        activeRunKeys.current.delete(slot)
+        return { ...current, [slot]: { ...currentLog, running: false, result: 'Отменено', duration: '—' } }
+      })
       return
     }
     cancelButton(log.nativeId).catch(() => { /* the run reports its own final state */ })
@@ -711,16 +753,22 @@ export default function Deck() {
             </div>
 
             <div className="logTitle">
-              <h2>Последний запуск</h2>
+              <h2>{Object.keys(runs).length > 1 ? 'Запуски' : 'Последний запуск'}</h2>
               <button onClick={() => navigate(2)}>Открыть журнал <ArrowRight size={16} /></button>
             </div>
-            {lastRun || journal[0] ? (
+            {Object.keys(runs).length > 0 ? (
+              Object.entries(runs).map(([slot, log]) => (
+                <div className="logBox" key={log.key} style={{ marginBottom: 12 }} data-run-slot={slot}>
+                  <RunDetails
+                    log={log}
+                    running={!!log.running}
+                    onCancel={() => stop(log)}
+                  />
+                </div>
+              ))
+            ) : journal[0] ? (
               <div className="logBox">
-                <RunDetails
-                  log={(lastRun || journal[0]) as Log}
-                  running={!!(lastRun || journal[0])?.running}
-                  onCancel={() => stop(lastRun || journal[0])}
-                />
+                <RunDetails log={journal[0]} running={false} />
               </div>
             ) : (
               <div className="logBox runDetails">Запусков пока нет. Запустите кнопку, чтобы увидеть команду и результат.</div>
