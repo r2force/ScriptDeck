@@ -231,18 +231,33 @@ jobs:
       - name: Mode Run refuses on GitHub-hosted without creating test root
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           $psPath = Join-Path $env:GITHUB_WORKSPACE 'scripts/vm-acceptance.ps1'
           $harnessPath = Join-Path $env:GITHUB_WORKSPACE 'target/debug/examples/vm_harness.exe'
           $rootLab = Join-Path $env:RUNNER_TEMP 'vm-acceptance-lab-must-not-be-created'
           $outA = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/run-refused-with-switch'
           $outB = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/run-refused-no-switch'
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -ConfirmIsolatedVm -HarnessExe $harnessPath -Root $rootLab -OutputDir $outA
+          $textA = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -ConfirmIsolatedVm -HarnessExe $harnessPath -Root $rootLab -OutputDir $outA 2>&1 | ForEach-Object { [string]$_ })
           $codeA = $LASTEXITCODE
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -HarnessExe $harnessPath -Root $rootLab -OutputDir $outB
+          $textB = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -HarnessExe $harnessPath -Root $rootLab -OutputDir $outB 2>&1 | ForEach-Object { [string]$_ })
           $codeB = $LASTEXITCODE
-          Write-Host ("Run guard exit codes on GitHub-hosted: A=" + $codeA + ", B=" + $codeB)
-          if ($codeA -ne 2 -or $codeB -ne 2) { exit 1 }
-          if (Test-Path -LiteralPath $rootLab) { Write-Host 'Guard failure: test root folder was created on CI.'; exit 1 }
+          foreach ($line in $textA) { Write-Host ('A| ' + $line) }
+          foreach ($line in $textB) { Write-Host ('B| ' + $line) }
+          $rootMade = Test-Path -LiteralPath $rootLab
+          $reportAExists = Test-Path -LiteralPath (Join-Path $outA 'run-report.json')
+          $reportBExists = Test-Path -LiteralPath (Join-Path $outB 'run-report.json')
+          $statusA = ''
+          try { $statusA = [string](Get-Content -LiteralPath (Join-Path $outA 'run-report.json') -Raw | ConvertFrom-Json).Status } catch { $statusA = 'unreadable' }
+          $tailA = (($textA | Select-Object -Last 8) -join ' # ')
+          $tailB = (($textB | Select-Object -Last 8) -join ' # ')
+          $diag = 'codeA=' + $codeA + ' codeB=' + $codeB + ' rootMade=' + [int]$rootMade + ' reportA=' + [int]$reportAExists + ' reportB=' + [int]$reportBExists + ' statusA=' + $statusA + ' A_tail=' + $tailA + ' B_tail=' + $tailB
+          $diag = $diag -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A'
+          Write-Host ('::notice title=vm-run-guard-diag::' + $diag)
+          if ($codeA -ne 2 -or $codeB -ne 2 -or $rootMade) {
+            Write-Host ('::error title=vm-run-guard-failed::' + $diag)
+            exit 1
+          }
+          exit 0
       - name: Upload vm-acceptance reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
