@@ -360,6 +360,15 @@ impl Scheduler {
                 continue;
             };
             if now < *occurrence {
+                // Часы перевели назад: сохранённый `occurrence` может стоять
+                // через час после уже прошедшего (по новым часам) слота.
+                // Пересчитываем следующий запуск только если он раньше
+                // сохранённого, чтобы обычный опрос ничего не менял.
+                if let Some(next) = expression.next_after(now) {
+                    if next < *occurrence {
+                        self.next.insert(button.id, (button.cron.clone(), next));
+                    }
+                }
                 continue;
             }
             let occurrence = *occurrence;
@@ -646,5 +655,34 @@ mod tests {
         let due = scheduler.next_occurrence(healthy).unwrap();
         assert_eq!(scheduler.poll(&buttons, due), vec![healthy]);
         assert!(scheduler.next_occurrence(broken).is_none());
+    }
+
+    #[test]
+    fn moving_the_clock_back_recomputes_an_overdue_next_slot() {
+        let id = Uuid::new_v4();
+        let button = ScheduledButton {
+            id,
+            cron: "*/5 * * * *".into(),
+            enabled: true,
+        };
+        let buttons = std::slice::from_ref(&button);
+        let mut scheduler = Scheduler::default();
+        assert!(scheduler.poll(buttons, at(2026, 3, 1, 14, 1)).is_empty());
+        assert_eq!(
+            scheduler.next_occurrence(id),
+            Some(at(2026, 3, 1, 14, 5)),
+            "обычный первый прогон ставит следующий слот в 14:05"
+        );
+        // Часы перевели на 2 часа назад: 14:05 ещё далеко, а ближайший слот — 12:05.
+        assert!(scheduler.poll(buttons, at(2026, 3, 1, 12, 1)).is_empty());
+        assert_eq!(
+            scheduler.next_occurrence(id),
+            Some(at(2026, 3, 1, 12, 5)),
+            "после перевода часов назад ожидание старого next (14:05) потеряло бы запуски в 12:05"
+        );
+        assert_eq!(scheduler.poll(buttons, at(2026, 3, 1, 12, 5)), vec![id]);
+        // Обычный опрос между слотами ничего не сдвигает.
+        assert!(scheduler.poll(buttons, at(2026, 3, 1, 12, 6)).is_empty());
+        assert_eq!(scheduler.next_occurrence(id), Some(at(2026, 3, 1, 12, 10)));
     }
 }
