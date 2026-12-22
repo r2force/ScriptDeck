@@ -43,6 +43,8 @@ export default function CronField({initial,enabled,onChange,onToggle,onValidity}
     } else if(!nativeApp){
       report({ok:true,message:'Пять полей. Полная проверка и ближайший запуск — в приложении.'})
     } else {
+      // Пока Rust не ответил, выражение не подтверждено: сохранять нельзя.
+      onValidity?.(false)
       timer=window.setTimeout(()=>{
         previewCron(trimmed,1).then(
           dates=>{

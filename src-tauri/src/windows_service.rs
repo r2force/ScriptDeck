@@ -312,7 +312,10 @@ fn service_entry() -> Result<(), String> {
         }
         let stamp = file_stamp(&deck_path);
         let current = match &cached {
-            Some((known, result)) if *known == stamp => result.clone(),
+            // Ошибка чтения может быть временной (антивирус, чужая блокировка):
+            // из кэша берётся только успешный разбор, иначе расписание встаёт
+            // до следующего изменения файла.
+            Some((known, result)) if *known == stamp && result.is_ok() => result.clone(),
             _ => {
                 let result = load_deck(&deck_path);
                 cached = Some((stamp, result.clone()));

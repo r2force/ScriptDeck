@@ -251,7 +251,10 @@ impl CronExpression {
         let month = if is_wild(fields[3]) { "*" } else { fields[3] };
         let weekday = normalize_weekdays(fields[4])?;
 
-        let schedules = if day_of_month != "*" && weekday != "*" {
+        // Vixie cron: поле, начинающееся с `*` (в том числе `*/2`), не считается
+        // ограничением для правила ИЛИ, такие выражения объединяются по И.
+        let starred = |field: &str| field.starts_with(['*', '?']);
+        let schedules = if !starred(fields[2]) && !starred(fields[4]) {
             vec![
                 // Day of month matched, weekday unrestricted.
                 build(minute, hour, day_of_month, month, "*")?,
@@ -523,6 +526,16 @@ mod tests {
                 .any(|date| date.weekday() == chrono::Weekday::Fri),
             "{upcoming:?} must contain a Friday"
         );
+    }
+
+    #[test]
+    fn a_stepped_star_day_is_combined_with_the_weekday_by_and() {
+        // `*/2` начинается со звезды: только нечётные числа, и только понедельники.
+        let expression = CronExpression::parse("0 0 */2 * 1").unwrap();
+        for date in expression.upcoming(at(2026, 1, 1, 0, 0), 8) {
+            assert_eq!(date.weekday(), chrono::Weekday::Mon, "{date}");
+            assert_eq!(date.day() % 2, 1, "{date}");
+        }
     }
 
     #[test]

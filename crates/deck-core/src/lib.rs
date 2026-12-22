@@ -160,6 +160,7 @@ pub fn plain_path(path: PathBuf) -> PathBuf {
 }
 
 /// Splits a verbatim Windows path into its plain form.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn strip_verbatim(text: &str) -> Option<String> {
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         return Some(format!(r"\\{rest}"));

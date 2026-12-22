@@ -571,7 +571,18 @@ fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
             }
             Shell::Cmd => file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n")?,
         }
-        file.write_all(button.command.as_bytes())?;
+        match button.shell {
+            // cmd.exe ненадёжно разбирает пакетные файлы с одиночным LF, а
+            // textarea в WebView отдаёт именно LF.
+            Shell::Cmd => file.write_all(
+                button
+                    .command
+                    .replace("\r\n", "\n")
+                    .replace('\n', "\r\n")
+                    .as_bytes(),
+            )?,
+            Shell::Powershell => file.write_all(button.command.as_bytes())?,
+        }
         if matches!(button.shell, Shell::Powershell) {
             // `powershell -File` returns 0 when the script ends normally,
             // even if the last native command failed. The epilogue turns a
@@ -979,6 +990,32 @@ mod tests {
             "buffer must stay bounded, got {}",
             text.len()
         );
+    }
+
+    #[test]
+    fn cmd_script_uses_crlf_line_endings_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lines.cmd");
+        let button = ScriptButton {
+            id: Uuid::new_v4(),
+            name: "Тест".into(),
+            icon: 0,
+            color: 0,
+            shell: Shell::Cmd,
+            command: "echo one\necho two\r\necho three".into(),
+            working_dir: ".".into(),
+            timeout_seconds: 30,
+            confirm: false,
+            cron: None,
+            enabled: true,
+        };
+        write_script(&path, &button).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            text.ends_with("echo one\r\necho two\r\necho three"),
+            "{text:?}"
+        );
+        assert!(!text.replace("\r\n", "").contains(['\r', '\n']));
     }
 
     #[test]
