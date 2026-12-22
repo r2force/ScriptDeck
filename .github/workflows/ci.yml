@@ -276,6 +276,17 @@ jobs:
           Write-Host ('::notice title=repro-old-bare::' + $msg)
           if ($codeA -ne 2 -or $codeB -ne 2) { Write-Host ('::error title=repro-codes::' + $msg); exit 1 }
           if (Test-Path -LiteralPath $rootLab) { Write-Host ('::error title=repro-root::' + $msg); exit 1 }
+      - name: Repro (temporary diagnostics) - wrapper exit-code semantics
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $varExists = 'unknown'
+          try { $varExists = [string](Test-Path -LiteralPath variable:\LASTEXITCODE) } catch { $varExists = 'threw' }
+          powershell.exe -NoProfile -Command "exit 7"
+          $probe = $LASTEXITCODE
+          $varExists2 = 'unknown'
+          try { $varExists2 = [string](Test-Path -LiteralPath variable:\LASTEXITCODE) } catch { $varExists2 = 'threw' }
+          Write-Host ('::notice title=probe-wrapper::before=' + $varExists + ' childCmdExit7=' + $probe + ' after=' + $varExists2)
       - name: Upload vm-acceptance reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
