@@ -216,8 +216,8 @@ fn run_windows(
             .map(str::to_owned)
             .unwrap_or(shown)
     };
-    write_script(&script, button)?;
-    let _script_guard = ScriptGuard(script.clone());
+    let script_files = write_script(&script, button)?;
+    let _script_guard = ScriptGuard(script_files);
 
     // Cross-process coordination by root + button UUID: manual and
     // scheduled runs of one button are exclusive, whoever gets the
@@ -559,67 +559,110 @@ fn resolve_workdir(root: &Path, configured: &str) -> Result<PathBuf, RunError> {
 /// collisions impossible, and create_new turns any unexpected leftover
 /// into a clean preparation error instead of silently overwriting a
 /// file another run may still be reading.
+///
+/// For PowerShell `path` is the wrapper (`scriptdeck-...ps1`), and next to it
+/// a `-user.ps1` file is written containing ONLY the user's command (N-16).
+/// Because user code is a separate `.ps1` script, `param(...)` stays the first
+/// statement of its file, `$PSScriptRoot` inside it points at the folder of
+/// the script, and `exit` ends the run with its own code. Returns all created
+/// files so the cleanup guard can delete every one of them.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
+fn write_script(path: &Path, button: &ScriptButton) -> Result<Vec<PathBuf>, RunError> {
     if !path.parent().is_some_and(Path::exists) {
         return Err(RunError::Prepare("Каталог tmp приложения не создан".into()));
     }
-    // Failure to create is reported without touching the existing file:
-    // it may belong to another run.
+    match button.shell {
+        Shell::Cmd => {
+            let command = button.command.replace("\r\n", "\n").replace('\n', "\r\n");
+            write_new_file(path, |file| {
+                file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n")?;
+                file.write_all(command.as_bytes())
+            })?;
+            Ok(vec![path.to_path_buf()])
+        }
+        Shell::Powershell => {
+            let user_path = user_script_path(path);
+            let user_name = user_path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .ok_or_else(|| RunError::Prepare("Некорректное имя файла сценария".into()))?;
+            // UTF-8 с BOM: без BOM Windows PowerShell 5.1 читает кириллицу как ANSI.
+            // Только текст пользователя — `param()` обязан стоять первым.
+            let command = button.command.clone();
+            write_new_file(&user_path, |file| {
+                file.write_all(&[0xEF, 0xBB, 0xBF])?;
+                file.write_all(command.as_bytes())?;
+                if !command.ends_with('\n') {
+                    file.write_all(b"\r\n")?;
+                }
+                Ok(())
+            })?;
+
+            // Обёртка не касается текста пользователя: ставит Stop для ошибок,
+            // UTF-8 вывод без BOM, вызывает пользовательский файл через `&` из
+            // $PSScriptRoot и передаёт наружу код завершения ($LASTEXITCODE).
+            let wrapper_body = format!(
+                "$ErrorActionPreference = 'Stop'\r\n\
+                 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n\
+                 & (Join-Path $PSScriptRoot '{user_name}')\r\n\
+                 if ($LASTEXITCODE -is [int]) {{ exit $LASTEXITCODE }}\r\n"
+            );
+            if let Err(error) = write_new_file(path, |file| {
+                file.write_all(&[0xEF, 0xBB, 0xBF])?;
+                file.write_all(wrapper_body.as_bytes())
+            }) {
+                // Убираем только только что созданный нами user-файл; чужой
+                // wrapper, из-за которого упал `create_new`, не трогаем.
+                let _ = fs::remove_file(&user_path);
+                return Err(error);
+            }
+            Ok(vec![path.to_path_buf(), user_path])
+        }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn user_script_path(wrapper: &Path) -> PathBuf {
+    let name = wrapper
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(".ps1").unwrap_or(&name);
+    wrapper.with_file_name(format!("{stem}-user.ps1"))
+}
+
+/// Creates a brand-new file (`create_new`) and writes into it via `write`.
+/// A file that already existed is never opened or deleted. A partial file
+/// created by this call is removed on a write/flush error.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn write_new_file(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<(), RunError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|e| RunError::Prepare(format!("Не удалось создать файл сценария: {e}")))?;
-    let written = (|| -> io::Result<()> {
-        match button.shell {
-            Shell::Powershell => {
-                file.write_all(&[0xEF, 0xBB, 0xBF])?;
-                file.write_all(
-                    b"$ErrorActionPreference = 'Stop'\r\n$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\r\n",
-                )?;
-            }
-            Shell::Cmd => file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n")?,
-        }
-        match button.shell {
-            // cmd.exe ненадёжно разбирает пакетные файлы с одиночным LF, а
-            // textarea в WebView отдаёт именно LF.
-            Shell::Cmd => file.write_all(
-                button
-                    .command
-                    .replace("\r\n", "\n")
-                    .replace('\n', "\r\n")
-                    .as_bytes(),
-            )?,
-            Shell::Powershell => file.write_all(button.command.as_bytes())?,
-        }
-        if matches!(button.shell, Shell::Powershell) {
-            // `powershell -File` returns 0 when the script ends normally,
-            // even if the last native command failed. The epilogue turns a
-            // failing native exit code into the run's exit code, so the
-            // journal does not show «Успешно» for `cmd /c exit 3`.
-            file.write_all(
-                b"\r\nif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\r\n",
-            )?;
-        }
-        file.flush()
-    })();
-    if let Err(e) = written {
+    if let Err(error) = write(&mut file).and_then(|_| file.flush()) {
         drop(file);
         let _ = fs::remove_file(path);
-        return Err(RunError::Prepare(e.to_string()));
+        return Err(RunError::Prepare(error.to_string()));
     }
     Ok(())
 }
 
-/// Removes the temporary script on every exit path of a run.
+/// Removes every temporary script of a run (wrapper and user script for
+/// PowerShell, the single `.cmd` file for cmd) on every exit path.
 #[cfg(windows)]
-struct ScriptGuard(PathBuf);
+struct ScriptGuard(Vec<PathBuf>);
 
 #[cfg(windows)]
 impl Drop for ScriptGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        for path in self.0.iter().rev() {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -962,7 +1005,7 @@ mod tests {
             icon: 0,
             color: 0,
             shell: Shell::Powershell,
-            command: "Write-Output 'Привет'".into(),
+            command: "param([string]$Who = 'мир')\nWrite-Output 'Привет'".into(),
             working_dir: ".".into(),
             timeout_seconds: 300,
             confirm: false,
@@ -970,8 +1013,36 @@ mod tests {
             enabled: true,
             elevated: false,
         };
-        write_script(&path, &button).unwrap();
-        assert!(fs::read(path).unwrap().starts_with(&[0xEF, 0xBB, 0xBF]));
+        let created = write_script(&path, &button).unwrap();
+        assert_eq!(created.len(), 2);
+        let user = dir.path().join("test-user.ps1");
+        assert_eq!(created, vec![path.clone(), user.clone()]);
+
+        // Wrapper: BOM + заголовок, вызов user-файла через $PSScriptRoot, эпилог;
+        // текста пользователя в обёртке нет.
+        let wrapper_bytes = fs::read(&path).unwrap();
+        assert!(wrapper_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let wrapper_text = String::from_utf8(wrapper_bytes[3..].to_vec()).unwrap();
+        assert!(wrapper_text.starts_with("$ErrorActionPreference = 'Stop'\r\n"));
+        assert!(wrapper_text.contains("[Console]::OutputEncoding"));
+        assert!(wrapper_text.contains("& (Join-Path $PSScriptRoot 'test-user.ps1')"));
+        assert!(wrapper_text.contains("if ($LASTEXITCODE -is [int]) { exit $LASTEXITCODE }"));
+        assert!(!wrapper_text.contains("Write-Output"));
+
+        // User-файл: BOM, и сразу после него текст пользователя — `param()` первый!
+        let user_bytes = fs::read(&user).unwrap();
+        assert!(user_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let user_text = String::from_utf8(user_bytes[3..].to_vec()).unwrap();
+        assert!(
+            user_text.starts_with("param([string]$Who = 'мир')\nWrite-Output 'Привет'"),
+            "{user_text}"
+        );
+        assert!(!user_text.contains("$ErrorActionPreference"));
+        assert!(!user_text.contains("$LASTEXITCODE"));
+
+        // Вызов guard'а в Windows удаляет оба пути из `created` — здесь проверяем,
+        // что пути ровно те, что записаны.
+        assert!(path.exists() && user.exists());
     }
 
     // R3: the file lock is the cross-process half of run exclusion; a
@@ -1065,7 +1136,7 @@ mod tests {
     fn refuses_to_overwrite_an_existing_script_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("taken.ps1");
-        fs::write(&path, b"foreign").unwrap();
+        let user = dir.path().join("taken-user.ps1");
         let button = ScriptButton {
             id: Uuid::new_v4(),
             name: "Тест".into(),
@@ -1080,8 +1151,21 @@ mod tests {
             enabled: true,
             elevated: false,
         };
-        // Exclusive creation must fail and must not touch the file.
+        // 1) Чужой wrapper существует: он не трогается, а созданный временный
+        //    user-файл убирается за собой, не оставляя обломков.
+        fs::write(&path, b"foreign").unwrap();
         assert!(write_script(&path, &button).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"foreign");
+        assert!(
+            !user.exists(),
+            "неудачная запись не должна оставлять user-файл"
+        );
+
+        // 2) Чужой user-файл существует: wrapper вообще не создаётся.
+        fs::remove_file(&path).unwrap();
+        fs::write(&user, b"foreign-user").unwrap();
+        assert!(write_script(&path, &button).is_err());
+        assert_eq!(fs::read(&user).unwrap(), b"foreign-user");
+        assert!(!path.exists(), "при чужом user-файле wrapper не создаётся");
     }
 }

@@ -241,8 +241,8 @@ fn a_descendant_started_at_launch_is_still_killed_by_the_timeout() {
 }
 
 // F-10: `powershell -File` returns 0 even when the last native command
-// failed, so a failing script used to look successful. The generated
-// script propagates $LASTEXITCODE.
+// failed, so a failing script used to look successful. The wrapper script
+// propagates $LASTEXITCODE (N-16).
 #[test]
 fn a_failing_native_command_makes_the_run_fail() {
     let (root, button) = fixture("cmd /c exit 3", 10);
@@ -255,6 +255,72 @@ fn a_failing_native_command_makes_the_run_fail() {
         result.stderr
     );
     assert!(!result.timed_out && !result.cancelled);
+}
+
+// N-16: `param()` должен стоять первым оператором `.ps1` файла — в отдельном
+// user-файле, без дописанных перед ним строк обёртки.
+#[test]
+fn powershell_param_block_in_user_file_is_first_and_works() {
+    let (root, button) = fixture(
+        "param([string]$Name = 'Виктор')\nWrite-Output \"Парам:$Name\"",
+        15,
+    );
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(
+        result.exit_code,
+        Some(0),
+        "stdout: {} stderr: {}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(
+        result.stdout.contains("Парам:Виктор"),
+        "stdout: {}",
+        result.stdout
+    );
+}
+
+// N-16: `exit` внутри пользовательского файла, вызванного через `&` из
+// обёртки, завершает запуск с указанным кодом выхода.
+#[test]
+fn exit_inside_user_file_exits_with_given_code() {
+    let (root, button) = fixture("Write-Output 'до выхода'\nexit 7", 15);
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(
+        result.exit_code,
+        Some(7),
+        "stdout: {} stderr: {}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(
+        result.stdout.contains("до выхода"),
+        "stdout: {}",
+        result.stdout
+    );
+}
+
+// N-16: `$PSScriptRoot` в user-файле — каталог `tmp` рядом с приложением, а
+// после завершения удаляются ОБА временных файла (wrapper и user).
+#[test]
+fn ps_script_root_is_tmp_and_both_temp_scripts_are_removed() {
+    let (root, button) = fixture("Write-Output (Split-Path -Leaf $PSScriptRoot)", 15);
+    let result = RunManager::default().run(root.path(), &button).unwrap();
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(
+        result.stdout.lines().any(|line| line.trim() == "tmp"),
+        "stdout: {}",
+        result.stdout
+    );
+    let left_scripts: Vec<_> = fs::read_dir(root.path().join("tmp"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "ps1"))
+        .collect();
+    assert!(
+        left_scripts.is_empty(),
+        "остались .ps1 файлы: {left_scripts:?}"
+    );
 }
 
 // F-10: a long output must keep its last lines, where the outcome lives.
