@@ -1,17 +1,15 @@
-//! Password-based key derivation for the journal keyring.
+//! PBKDF2-HMAC-SHA256 — the derivation used by journals written by the first
+//! build that had a password (algorithm `pbkdf2-hmac-sha256` in the keyring).
 //!
-//! The journal key is wrapped with a key derived from the user's password.
-//! The derivation is PBKDF2-HMAC-SHA256 (RFC 8018) with a per-file random
-//! salt and a cost stored in the keyring itself, so the parameters can be
-//! raised later without breaking existing journals.
+//! New journals use Argon2id from the `argon2` crate: it is memory-hard, and
+//! a maintained implementation beats a local one. This module exists so those
+//! earlier keyrings keep opening: removing support would lock a user out of a
+//! journal that is otherwise intact. Nothing writes a new keyring with it.
 //!
-//! Why the primitives live here instead of a crate: `sha2`/`argon2` would add
-//! registry dependencies whose locked versions this repository pins in
-//! `Cargo.lock`; the journal has to open on an offline machine from the
-//! vendored build. The implementation below is a direct transcription of
-//! FIPS 180-4 (SHA-256), RFC 2104 (HMAC) and RFC 8018 (PBKDF2), and every
-//! layer is checked against the published test vectors in
-//! [`tests`] — a wrong constant or rotation fails the build, not a journal.
+//! The implementation is a direct transcription of FIPS 180-4 (SHA-256),
+//! RFC 2104 (HMAC) and RFC 8018 (PBKDF2); every layer is checked against the
+//! published test vectors in the tests below — a wrong constant or rotation
+//! fails the build, not a journal.
 //!
 //! What it is not: this is not constant-time beyond the obvious (all inputs
 //! here are a password the user typed and a salt; the tag check that decides
@@ -308,7 +306,7 @@ mod tests {
     }
 
     // Well-known PBKDF2-HMAC-SHA256 vectors (the SHA-256 counterparts of the
-    // RFC 6070 set, used by RFC 7914 and the Argon2 reference).
+    // RFC 6070 set).
     #[test]
     fn pbkdf2_matches_the_published_vectors() {
         let mut out = [0u8; 32];
