@@ -34,6 +34,7 @@
 | Кнопка «Запускать от имени администратора» (UAC), отказ службы от такого расписания | см. `feat(runner,ui): запуск от имени администратора` | `deck-core::an_elevated_button_cannot_be_scheduled`, `runner::elevated_parameters_wrap_the_command_with_redirection`, `Deck.test.tsx` (галочка сохраняется, расписание блокируется); ручная проверка — `windows_runner::an_elevated_button_shows_the_uac_prompt_and_captures_output` (`--ignored`) |
 | Раздел «Справка» с README из сборки | см. `feat(ui): раздел «Справка»…` | `help.test.tsx` (разбор markdown, экранирование HTML, команды службы в README) |
 | README: ручное управление службой (`sc queryex/stop/delete`, `taskkill`) и раздел про администратора | см. `docs(readme): …` | — (документ) |
+| Журнал хранит полные данные запуска (команда, рабочая папка, stdout/stderr) в зашифрованном виде; ключ выводится из пароля пользователя (Argon2id), служба получает тот же ключ через DPAPI, установка службы без пароля запрещена | см. `feat(journal): …` | `deck-history`: `details_round_trip_and_are_reachable_by_id`, `command_and_output_are_not_stored_in_plaintext`, `setting_a_password_keeps_the_records_of_a_legacy_journal`, `the_keyring_file_does_not_contain_the_data_key`, `a_reset_key_cannot_read_old_rows_and_clear_removes_them`; `journal::*` (запертый журнал копит запуски, неверный пароль); `journal_secret` (запечатанный ключ); `service_ops::install_refuses_without_a_journal_password`; `Deck.test.tsx` (пароль журнала, расшифровка записи, блокировка установки) |
 
 ## Что сознательно не сделано
 

@@ -13,6 +13,7 @@ terminal yourself.
 | Service (`ScriptDeck.exe --service`, cron) | virtual account `NT SERVICE\ScriptDeck` | the same command, from the same `deck.json` |
 | Installer / uninstaller (`--install-service`, `--uninstall-service`) | the administrator after UAC | `sc.exe`, `icacls` and a copy of the binary |
 | Button marked "run as administrator" | the administrator token after the UAC prompt (credentials are asked when the user is not an administrator) | the saved command, outside any job object |
+| Journal (password, change, reset) | the user who knows the journal password | the journal database and the sealed service key |
 
 Consequences worth spelling out:
 
@@ -29,10 +30,21 @@ Consequences worth spelling out:
 
 ## What is *not* protected
 
-- Command output, command text and arguments are not written to the permanent
-  journal; the journal keeps metadata only. The AES layer around the journal
-  database is obfuscation: its key lives next to the database in the same
-  directory, so anyone who can read the directory can read the journal.
+- The journal stores the command, the working folder, stdout and stderr of every
+  run, encrypted with AES-256-GCM. The data key is wrapped with a key derived
+  from the user's journal password (Argon2id, 19 MiB, 2 passes); the password
+  itself is never stored. A wrong password is rejected, and a copy of the folder
+  taken to another computer cannot be read without it.
+- The scheduler service cannot type the password, so the application seals the
+  same data key with DPAPI (machine scope) into `data/service/journal.secret`.
+  That blob is readable by any process on this machine that can read the file,
+  which includes an administrator and the owner of a portable folder — the
+  password protects other machines, other accounts without folder access and
+  database copies, not a local writer of the folder. Deleting the blob disables
+  scheduled-run records only.
+- Service installation is refused until the journal password is set: a service
+  without the sealed key would run the schedule and record nothing.
+  (`journal_secret`, `service_ops::install`, `journal::unlock`.)
 - The WebView2 UI trusts the Rust commands, which trust `deck.json`. Validation
   re-runs in Rust (size limits, cron syntax, button ids), but there is no
   signature and no provenance: a modified panel file is not detected.
