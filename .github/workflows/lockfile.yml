@@ -6,12 +6,17 @@ name: Lockfile
 # fetches it into the working branch. Manual only — merging dependency bumps
 # stays a human decision.
 on:
+  # A manifest change is exactly when the lockfile has to be resolved, and
+  # `workflow_dispatch` alone is not enough: GitHub only dispatches workflows
+  # that exist on the default branch, so a dependency added on a feature
+  # branch could not be resolved until it was merged.
+  push:
+    paths:
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
+      - 'src-tauri/Cargo.toml'
+      - '.github/workflows/lockfile.yml'
   workflow_dispatch:
-    inputs:
-      branch:
-        description: Branch whose Cargo.lock should be resolved
-        required: true
-        default: main
 permissions:
   contents: write
 
@@ -20,8 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ inputs.branch }}
 
       # `cargo metadata` resolves the graph and writes the lockfile, adding
       # only what the manifests now require: no versions are bumped.
@@ -46,7 +49,7 @@ jobs:
       # `git fetch origin lock/<branch>` and `git checkout FETCH_HEAD -- Cargo.lock`.
       - name: Push the resolved lockfile to a scratch branch
         env:
-          BRANCH: ${{ inputs.branch }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           if git diff --quiet Cargo.lock; then
             echo "Cargo.lock is already up to date"
