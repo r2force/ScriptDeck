@@ -5,7 +5,9 @@ obj/
 TestResults/
 staging/
 target/
-frontend/node_modules/
+# схемы Tauri генерируются при сборке
+src-tauri/gen/
+node_modules/
 frontend/dist/
 Cargo.lock.tmp
 *.db

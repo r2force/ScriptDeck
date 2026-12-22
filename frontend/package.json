@@ -7,10 +7,11 @@
     "node": ">=22.22.2 <23"
   },
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 1420",
+    "dev": "vite --host 127.0.0.1 --port 1420",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "dev:lan": "vite --host 0.0.0.0 --port 1420"
   },
   "dependencies": {
     "@fontsource-variable/onest": "^5.3.2",

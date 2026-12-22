@@ -9,7 +9,7 @@
 
 pub use crate::service_ops::Status;
 use crate::service_ops::{self, InstallLayout, Tool, ToolOutput, Waits, SERVICE_NAME};
-use deck_core::{load_deck, ScriptButton};
+use deck_core::{load_deck_detailed, ScriptButton};
 use deck_runner::RunManager;
 use deck_scheduler::dispatch::{Dispatcher, StartedRun};
 use deck_scheduler::ScheduledButton;
@@ -114,10 +114,17 @@ fn query_state_api() -> Result<service_ops::ServiceState, String> {
     }
 }
 
-pub fn status() -> Status {
+pub fn status(root: &Path) -> Status {
     // service_status is polled every two seconds; never let sc.exe
     // flash a console window.
-    service_ops::status_with(&RealTool)
+    let base = service_ops::status_with(&RealTool);
+    match InstallLayout::program_files() {
+        Ok(layout) => {
+            let base = service_ops::note_other_root(&layout, root, base);
+            service_ops::note_version_mismatch(&layout, base)
+        }
+        Err(_) => base,
+    }
 }
 
 pub fn request_elevation(root: &Path, install: bool) -> Result<(), String> {
@@ -296,6 +303,10 @@ fn service_entry() -> Result<(), String> {
     // every expression once a second is wasted work. The stamp is
     // modification time plus size, which catches an atomic replace.
     let mut cached: Option<PanelCache> = None;
+    // Панель, прочитанная из `.bak`, может содержать уже выключенные кнопки
+    // пользователя (N-07): служба не запускает по ней расписания, пока
+    // пользователь не сохранит исправный `deck.json`.
+    let mut panel_recovered = false;
 
     while !stopping.load(Ordering::SeqCst) {
         // A reset of the journal in the application replaces the sealed key;
@@ -312,15 +323,36 @@ fn service_entry() -> Result<(), String> {
         }
         let stamp = file_stamp(&deck_path);
         let current = match &cached {
-            Some((known, result)) if *known == stamp => result.clone(),
+            // Ошибка чтения может быть временной (антивирус, чужая блокировка):
+            // из кэша берётся только успешный разбор, иначе расписание встаёт
+            // до следующего изменения файла.
+            Some((known, result)) if *known == stamp && result.is_ok() => result.clone(),
             _ => {
-                let result = load_deck(&deck_path);
+                let result = load_deck_detailed(&deck_path);
                 cached = Some((stamp, result.clone()));
                 result
             }
         };
         match current {
-            Ok(deck) => {
+            Ok(loaded) if loaded.recovered => {
+                if !panel_recovered {
+                    write_service_log(
+                        "Панель восстановлена из резервной копии: расписания не запускаются, \
+                         пока панель не сохранена пользователем",
+                    );
+                    panel_recovered = true;
+                }
+                last_deck_error = None;
+                // Забыть уже накопленные слоты, чтобы после сохранения старые
+                // расписания не всплыли в окне догона.
+                scheduler.poll(&[], chrono::Local::now());
+            }
+            Ok(loaded) => {
+                if panel_recovered {
+                    write_service_log("Панель сохранена пользователем: расписания снова активны");
+                    panel_recovered = false;
+                }
+                let deck = loaded.deck;
                 last_deck_error = None;
                 let now = chrono::Local::now();
                 let buttons: Vec<ScheduledButton> = deck
@@ -524,7 +556,15 @@ fn open_journal(root: &Path) -> Option<Arc<deck_history::HistoryStore>> {
             return None;
         }
     };
-    match deck_history::HistoryStore::open(&root.join("data/history.db"), key) {
+    // N-20: база и её -wal живут в `data/history/` (единственная папка внутри
+    // `data/`, где у службы есть `M`), а не рядом с профилем WebView2.
+    for note in deck_core::migrate_legacy_history_in(&root.join("data")) {
+        write_service_log(&note);
+    }
+    let db_path = root
+        .join(deck_core::HISTORY_DIR_RELATIVE)
+        .join("history.db");
+    match deck_history::HistoryStore::open(&db_path, key) {
         Ok(store) => Some(Arc::new(store)),
         Err(error) => {
             write_service_log(&format!("Journal disabled: {error}"));
@@ -562,7 +602,7 @@ fn record_failure(
 /// that belongs to it. Clippy objected to the inline tuple: it is a named
 /// concept, not an accident.
 type PanelStamp = Option<(SystemTime, u64)>;
-type PanelCache = (PanelStamp, Result<deck_core::Deck, String>);
+type PanelCache = (PanelStamp, Result<deck_core::Loaded, String>);
 
 fn write_service_log(message: &str) {
     static LOG_LOCK: Mutex<()> = Mutex::new(());

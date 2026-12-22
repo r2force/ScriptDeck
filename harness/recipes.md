@@ -2,6 +2,30 @@
 
 Команды по отдельности из корня репозитория в PowerShell. Проверять `$LASTEXITCODE` сразу после каждой внешней команды; при ошибке остановить соответствующую последовательность. Записать `git rev-parse HEAD`, `git status --short`, ОС, `node -v`, `npm -v`, для native — `rustc -Vv` и `cargo -V`. Для полной проверки: Windows x64, MSVC Build Tools, Windows SDK, Rust stable с rustfmt/clippy, актуальный Node 22.x (для зависимостей использовать 22.22.2 или новее в ветке 22), WebView2 для dev/smoke. Не устанавливать службы на машине разработки.
 
+## G · один общий прогон
+
+```powershell
+./scripts/check.ps1
+```
+
+```bash
+./scripts/check.sh
+```
+
+Скрипт останавливается на первой ошибке. Частные шаги F/R/W ниже нужны для точечной отладки.
+
+### Проверка Windows-кода с Linux
+
+`cfg(windows)` можно типизировать и линтовать без Windows (нужны `mingw-w64` и target):
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+npm --prefix frontend run build
+cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
+```
+
+Это только компиляция: тесты `windows_runner`, SCM и UI не выполняются, для них статус BLOCKED. GNU — не релизный target (MSVC), Windows CI не заменяется.
+
 ## F · frontend
 
 ```powershell
@@ -24,7 +48,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 Если fmt уже красный на базе, отметить отдельно и выполнить независимые тесты; не переформатировать весь проект в функциональном PR.
 
-CI состоит из jobs `format`, `audit` и `checks`. `format` работает на
+CI состоит из jobs `harness` (проверка целостности harness и отсутствия прямых `confirm`/`alert`), `format`, `audit` и `checks`. `format` работает на
 ubuntu-latest: `rustup show` (версию берёт из `rust-toolchain.toml`) и затем
 `cargo fmt --all -- --check`. При расхождении это обычный красный чек с логом
 rustfmt, патч аннотациями больше не отправляется: расхождение разбирается

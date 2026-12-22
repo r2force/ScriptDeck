@@ -52,6 +52,7 @@ describe('the IPC contract matches Rust', () => {
   it('the panel and its buttons serialize the fields the UI expects', () => {
     const core = read('crates/deck-core/src/lib.rs')
     expect(tsFields(ipc, 'Deck').sort()).toEqual(rustStruct(core, 'Deck').sort())
+    expect(tsFields(ipc, 'LoadedDeck').sort()).toEqual(rustStruct(core, 'Loaded').sort())
     expect(tsFields(ipc, 'BackendButton').sort()).toEqual(rustStruct(core, 'ScriptButton').sort())
   })
 

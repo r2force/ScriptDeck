@@ -65,6 +65,7 @@ export type Log = {
   error?: string | null
   timedOut?: boolean
   running?: boolean
+  outputTruncated?: boolean
 }
 
 const demoTimes = ['14:32:08', '14:25:41', '14:00:00', '13:56:20', '12:11:02', '11:45:09']
@@ -113,7 +114,7 @@ export function RunDetails({ log, details, pending = false, running = false, onC
         workingDir: '',
         stdout: log.stdout || '',
         stderr: log.stderr || '',
-        outputTruncated: false,
+        outputTruncated: !!log.outputTruncated,
       }
     : null
   const shown = details === undefined ? inline : details
@@ -127,6 +128,7 @@ export function RunDetails({ log, details, pending = false, running = false, onC
   return (
     <section className="runDetails">
       <dl>
+        <dt>Кнопка</dt><dd>{log.name}</dd>
         {shown?.command && (<><dt>Команда</dt><dd><code>{shown.command}</code></dd></>)}
         {shown?.executedCommand && shown.executedCommand !== shown.command && (
           <><dt>Выполнено</dt><dd><code>{shown.executedCommand}</code></dd></>
@@ -219,11 +221,13 @@ export function Pad({
   onEdit: (item: Item) => void
   onMove: (from: number, to: number) => void
 }) {
-  const Icon = icons[item.icon]
+  const Icon = icons[item.icon] ?? icons[icons.length - 1]
+  // Цвет карточки — из поля `color` (оно сохраняется в deck.json), а не из номера значка.
+  const cardColor = (item.color >= 0 && item.color < colors.length) ? colors[item.color] : colors[0]
   return (
     <div
       className={'pad ' + (edit ? 'moving' : '')}
-      style={{ '--c': colors[item.icon] } as React.CSSProperties}
+      style={{ '--c': cardColor } as React.CSSProperties}
       draggable={edit}
       onDragStart={() => { dragging.current = index }}
       onDragOver={event => event.preventDefault()}

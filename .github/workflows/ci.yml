@@ -6,7 +6,15 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: python3 scripts/harness_check.py
   # Formatting is a one-line check.
   format:
     runs-on: ubuntu-latest
@@ -59,36 +67,10 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Rust tests
         shell: pwsh
-        run: |
-          cargo test -p deck-core -p deck-runner -p deck-scheduler -p deck-history --locked *> cargo-test.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            Get-Content cargo-test.log -Tail 120 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            $details = Get-Content cargo-test.log -Tail 120
-            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            $focused = Select-String -Path cargo-test.log -Pattern '(?i)(FAILED|panicked|assertion|left:|right:|unexpected cron|due=|error:)' | Select-Object -Last 30
-            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
-            if ($focusedMessage) { Write-Host "::error title=Rust test assertion details::$focusedMessage" }
-            Write-Host "::error title=Rust test diagnostics::$message"
-            exit $code
-          }
-          Get-Content cargo-test.log -Tail 25
+        run: ./scripts/ci-run.ps1 -Command 'cargo test -p deck-core -p deck-runner -p deck-scheduler -p deck-history --locked' -LogFile cargo-test.log -Pattern '(?i)(FAILED|panicked|assertion|left:|right:|unexpected cron|due=|error:)' -TailLines 25 -Title 'Rust test'
       - name: Windows service regression tests
         shell: pwsh
-        run: |
-          cargo test -p scriptdeck --lib --locked *> cargo-service.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $focused = Select-String -Path cargo-service.log -Pattern '(?i)(error\[|error:|FAILED|panicked|assertion|left:|right:|--> )' | Select-Object -Last 40
-            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
-            if ($focusedMessage) { Write-Host "::error title=Service test findings::$focusedMessage" }
-            $tail = (Get-Content cargo-service.log -Tail 60) -join ' | '
-            if ($tail.Length -gt 5000) { $tail = $tail.Substring($tail.Length - 5000) }
-            Write-Host "::error title=Service test log tail::$tail"
-            exit $code
-          }
-          Get-Content cargo-service.log -Tail 15
+        run: ./scripts/ci-run.ps1 -Command 'cargo test -p scriptdeck --lib --locked' -LogFile cargo-service.log -Pattern '(?i)(error\[|error:|FAILED|panicked|assertion|left:|right:|--> )' -TailLines 15 -Title 'Service test'
       - name: Upload Rust test diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -101,61 +83,24 @@ jobs:
         working-directory: frontend
         run: npm ci
       - name: Frontend regression tests
-        working-directory: frontend
         shell: pwsh
-        run: |
-          npm test *> npm-test.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $details = Get-Content npm-test.log -Tail 80
-            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            Write-Host "::error title=Frontend test log tail::$message"
-            exit $code
-          }
-          Get-Content npm-test.log -Tail 15
+        working-directory: frontend
+        run: ../scripts/ci-run.ps1 -Command 'npm test' -LogFile npm-test.log -Pattern '(?i)(fail|error)' -TailLines 15 -Title 'Frontend test'
       - name: Frontend typecheck and build
-        working-directory: frontend
         shell: pwsh
-        run: |
-          npm run build *> npm-build.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $details = Get-Content npm-build.log -Tail 60
-            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            Write-Host "::error title=Frontend build log tail::$message"
-            exit $code
-          }
-          Get-Content npm-build.log -Tail 10
+        working-directory: frontend
+        run: ../scripts/ci-run.ps1 -Command 'npm run build' -LogFile npm-build.log -Pattern '(?i)(error|failed)' -TailLines 10 -Title 'Frontend build'
+      - name: Rust lint
+        shell: pwsh
+        run: ./scripts/ci-run.ps1 -Command 'cargo clippy --workspace --all-targets --locked -- -D warnings' -LogFile cargo-clippy.log -Pattern '(?i)(error|warning):' -TailLines 25 -Title 'Clippy'
       - name: Tauri application compile check
         shell: pwsh
         env:
           CARGO_BUILD_JOBS: 2
-        run: |
-          cargo check -p scriptdeck --locked *> cargo-app.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $details = Get-Content cargo-app.log -Tail 80
-            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            Write-Host "::error title=Tauri compile log tail::$message"
-            exit $code
-          }
-          Get-Content cargo-app.log -Tail 25
+        run: ./scripts/ci-run.ps1 -Command 'cargo check -p scriptdeck --locked' -LogFile cargo-app.log -Pattern '(?i)(error|warning):' -TailLines 25 -Title 'Tauri compile'
       - name: Build release executable with Tauri
         shell: pwsh
-        run: |
-          npm exec --prefix frontend -- tauri build --no-bundle *> tauri-build.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $details = Get-Content tauri-build.log -Tail 80
-            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            Write-Host "::error title=Tauri build log tail::$message"
-            exit $code
-          }
-          Get-Content tauri-build.log -Tail 10
+        run: ./scripts/ci-run.ps1 -Command 'npm exec --prefix frontend -- tauri build --no-bundle' -LogFile tauri-build.log -Pattern '(?i)(error|failed)' -TailLines 10 -Title 'Tauri build'
       - name: Windows launch smoke test
         shell: pwsh
         run: |
@@ -190,22 +135,6 @@ jobs:
             "$hash  $($_.Name)"
           }
           $lines | Set-Content (Join-Path $stage 'SHA256SUMS.txt') -Encoding ascii
-      - name: Rust lint
-        shell: pwsh
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings *> cargo-clippy.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $details = Get-Content cargo-clippy.log -Tail 80
-            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            $focused = Select-String -Path cargo-clippy.log -Pattern '(?i)(error|warning):' | Select-Object -Last 30
-            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
-            if ($focusedMessage) { Write-Host "::error title=Clippy findings::$focusedMessage" }
-            Write-Host "::error title=Clippy log tail::$message"
-            exit $code
-          }
-          Get-Content cargo-clippy.log -Tail 25
       - name: Upload built ScriptDeck application
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -1,0 +1,6 @@
+# ripgrep/агенты: не читать референс, lock-файлы и бинарники
+plan/
+Cargo.lock
+**/package-lock.json
+*.png
+*.ico

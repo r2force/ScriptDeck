@@ -251,7 +251,10 @@ impl CronExpression {
         let month = if is_wild(fields[3]) { "*" } else { fields[3] };
         let weekday = normalize_weekdays(fields[4])?;
 
-        let schedules = if day_of_month != "*" && weekday != "*" {
+        // Vixie cron: поле, начинающееся с `*` (в том числе `*/2`), не считается
+        // ограничением для правила ИЛИ, такие выражения объединяются по И.
+        let starred = |field: &str| field.starts_with(['*', '?']);
+        let schedules = if !starred(fields[2]) && !starred(fields[4]) {
             vec![
                 // Day of month matched, weekday unrestricted.
                 build(minute, hour, day_of_month, month, "*")?,
@@ -357,6 +360,15 @@ impl Scheduler {
                 continue;
             };
             if now < *occurrence {
+                // Часы перевели назад: сохранённый `occurrence` может стоять
+                // через час после уже прошедшего (по новым часам) слота.
+                // Пересчитываем следующий запуск только если он раньше
+                // сохранённого, чтобы обычный опрос ничего не менял.
+                if let Some(next) = expression.next_after(now) {
+                    if next < *occurrence {
+                        self.next.insert(button.id, (button.cron.clone(), next));
+                    }
+                }
                 continue;
             }
             let occurrence = *occurrence;
@@ -526,6 +538,16 @@ mod tests {
     }
 
     #[test]
+    fn a_stepped_star_day_is_combined_with_the_weekday_by_and() {
+        // `*/2` начинается со звезды: только нечётные числа, и только понедельники.
+        let expression = CronExpression::parse("0 0 */2 * 1").unwrap();
+        for date in expression.upcoming(at(2026, 1, 1, 0, 0), 8) {
+            assert_eq!(date.weekday(), chrono::Weekday::Mon, "{date}");
+            assert_eq!(date.day() % 2, 1, "{date}");
+        }
+    }
+
+    #[test]
     fn errors_never_echo_the_internal_expression() {
         let error = CronExpression::parse("0 0 * * 5-1")
             .unwrap_err()
@@ -633,5 +655,34 @@ mod tests {
         let due = scheduler.next_occurrence(healthy).unwrap();
         assert_eq!(scheduler.poll(&buttons, due), vec![healthy]);
         assert!(scheduler.next_occurrence(broken).is_none());
+    }
+
+    #[test]
+    fn moving_the_clock_back_recomputes_an_overdue_next_slot() {
+        let id = Uuid::new_v4();
+        let button = ScheduledButton {
+            id,
+            cron: "*/5 * * * *".into(),
+            enabled: true,
+        };
+        let buttons = std::slice::from_ref(&button);
+        let mut scheduler = Scheduler::default();
+        assert!(scheduler.poll(buttons, at(2026, 3, 1, 14, 1)).is_empty());
+        assert_eq!(
+            scheduler.next_occurrence(id),
+            Some(at(2026, 3, 1, 14, 5)),
+            "обычный первый прогон ставит следующий слот в 14:05"
+        );
+        // Часы перевели на 2 часа назад: 14:05 ещё далеко, а ближайший слот — 12:05.
+        assert!(scheduler.poll(buttons, at(2026, 3, 1, 12, 1)).is_empty());
+        assert_eq!(
+            scheduler.next_occurrence(id),
+            Some(at(2026, 3, 1, 12, 5)),
+            "после перевода часов назад ожидание старого next (14:05) потеряло бы запуски в 12:05"
+        );
+        assert_eq!(scheduler.poll(buttons, at(2026, 3, 1, 12, 5)), vec![id]);
+        // Обычный опрос между слотами ничего не сдвигает.
+        assert!(scheduler.poll(buttons, at(2026, 3, 1, 12, 6)).is_empty());
+        assert_eq!(scheduler.next_occurrence(id), Some(at(2026, 3, 1, 12, 10)));
     }
 }

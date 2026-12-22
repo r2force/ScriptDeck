@@ -20,11 +20,20 @@ struct AppState {
 }
 
 #[tauri::command(async)]
-fn get_deck(state: tauri::State<'_, AppState>) -> Result<Deck, String> {
-    load_deck(&state.paths.deck_file()).map_err(|error| {
-        log_app(&state.paths, &format!("deck load failed: {error}"));
-        error
-    })
+fn get_deck(state: tauri::State<'_, AppState>) -> Result<deck_core::Loaded, String> {
+    deck_core::load_deck_detailed(&state.paths.deck_file())
+        .inspect(|loaded| {
+            if loaded.recovered {
+                log_app(
+                    &state.paths,
+                    "deck.json unreadable: serving panel from backup (recovered)",
+                );
+            }
+        })
+        .map_err(|error| {
+            log_app(&state.paths, &format!("deck load failed: {error}"));
+            error
+        })
 }
 
 /// Persists the panel, checking the expected revision and returning the
@@ -237,8 +246,8 @@ fn cancel_button(app: AppHandle, button_id: Uuid) -> bool {
 }
 
 #[tauri::command(async)]
-fn service_status() -> windows_service::Status {
-    windows_service::status()
+fn service_status(state: tauri::State<'_, AppState>) -> windows_service::Status {
+    windows_service::status(&state.paths.root)
 }
 
 #[tauri::command(async)]
@@ -380,23 +389,25 @@ fn main() {
                 Some(root) => windows_service::elevated_action(install, root),
                 None => Err("Не указан каталог данных приложения".to_owned()),
             };
-            // The elevated helper only shows a message box, so its
-            // outcome is also appended to the app log: the text must be
-            // copyable from log/app.log (user complaint 6).
-            if let Ok(exe) = std::env::current_exe() {
-                if let Ok(paths) = PortablePaths::beside(&exe) {
-                    let outcome = match &result {
-                        Ok(()) => "ok".to_owned(),
-                        Err(error) => error.clone(),
-                    };
-                    log_app(
-                        &paths,
-                        &format!(
-                            "elevated {op} for service {}: {outcome}",
-                            scriptdeck::service_ops::SERVICE_NAME
-                        ),
-                    );
-                }
+            // N-10: elevated-процесс НЕ вызывает PortablePaths::beside и НЕ
+            // пишет в log/app.log папки приложения (от пользователя: там можно
+            // подменить `tmp`/`log` ссылкой или занятым файлом). Лог helper —
+            // только в `%ProgramData%\ScriptDeck\install.log` с правами
+            // записи только для SYSTEM и Администраторов.
+            let outcome = match &result {
+                Ok(()) => "ok".to_owned(),
+                Err(error) => error.clone(),
+            };
+            if let Some(program_data) = std::env::var_os("ProgramData") {
+                let dir = scriptdeck::service_ops::helper_log_dir(&program_data);
+                let _ = scriptdeck::service_ops::write_helper_log(
+                    &windows_service::RealTool,
+                    &dir,
+                    &format!(
+                        "elevated {op} for service {}: {outcome}",
+                        scriptdeck::service_ops::SERVICE_NAME
+                    ),
+                );
             }
             windows_service::report_elevated_result(&result);
             if result.is_err() {
@@ -405,11 +416,8 @@ fn main() {
             return;
         }
     }
-    // The panel is a singleton: a second window would only fight over the
-    // same deck.json. The second launch focuses the running window.
-    if !scriptdeck::single_instance::acquire() {
-        return;
-    }
+    // The panel is a singleton per portable folder (N-18): two windows over one
+    // deck.json fight over revisions, while another folder runs its own copy.
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => fatal(&format!("Не удалось определить путь к приложению: {error}")),
@@ -418,6 +426,9 @@ fn main() {
         Ok(paths) => paths,
         Err(error) => fatal(&error),
     };
+    if !scriptdeck::single_instance::acquire(&paths.root, &paths.temp) {
+        return;
+    }
     #[cfg(windows)]
     {
         // WebView2: pin the portable profile (and the bundled fixed

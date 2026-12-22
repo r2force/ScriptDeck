@@ -9,7 +9,7 @@ pub mod windows_service;
 pub mod windows_service {
     pub use crate::service_ops::Status;
 
-    pub fn status() -> Status {
+    pub fn status(_: &std::path::Path) -> Status {
         Status::error("Служба поддерживается только в Windows")
     }
 
@@ -193,10 +193,23 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_second_instance_is_refused() {
-        assert!(crate::single_instance::acquire(), "the first launch wins");
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("PortableA");
+        let tmp_a = root_a.join("tmp");
+        let root_b = dir.path().join("PortableB");
+        let tmp_b = root_b.join("tmp");
         assert!(
-            !crate::single_instance::acquire(),
-            "a second launch must not open a second window"
+            crate::single_instance::acquire(&root_a, &tmp_a),
+            "the first launch for A wins"
+        );
+        assert!(tmp_a.join("instance.pid").exists());
+        assert!(
+            crate::single_instance::acquire(&root_b, &tmp_b),
+            "N-18: portable-копия из другой папки открывается независимо"
+        );
+        assert!(
+            !crate::single_instance::acquire(&root_a, &tmp_a),
+            "a second launch over the same folder must not open a second window"
         );
     }
 
@@ -289,21 +302,44 @@ pub fn append_log(path: &std::path::Path, message: &str) -> std::io::Result<()> 
 /// desktop app has no legitimate second window), so the second launch
 /// focuses the first one and exits.
 pub mod single_instance {
+    use std::path::{Path, PathBuf};
+
     /// Kept for the life of the process: the mutex is the instance marker.
     #[cfg(windows)]
     static INSTANCE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
 
-    #[cfg(windows)]
-    const MUTEX_NAME: &str = "Local\\ScriptDeckPanelInstance";
+    /// N-18: один мьютекс на папку приложения, а не один на всю сессию:
+    /// portable-копии из разных каталогов работают независимо, две копии из
+    /// одного каталога — нет (регистр пути на Windows не значим).
+    pub fn mutex_name_for_root(root: &Path) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        root.to_string_lossy().to_lowercase().hash(&mut hasher);
+        format!("Local\\ScriptDeckPanel-{:016x}", hasher.finish())
+    }
 
-    /// Returns `true` when this process is the first instance. On Windows a
-    /// named mutex decides it; the first window is brought to the front
-    /// otherwise.
+    pub fn pid_file_path(temp: &Path) -> PathBuf {
+        temp.join("instance.pid")
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn read_owner_pid(temp: &Path) -> Option<u32> {
+        let text = std::fs::read_to_string(pid_file_path(temp)).ok()?;
+        text.trim().parse::<u32>().ok().filter(|pid| *pid != 0)
+    }
+
+    /// Returns `true` when this process is the first instance for `root`.
+    /// On Windows a per-folder named mutex decides it, `instance.pid` in
+    /// `temp` records the owner's PID; on a duplicate launch only a window
+    /// belonging to that PID is brought to the front.
     #[cfg(windows)]
-    pub fn acquire() -> bool {
+    pub fn acquire(root: &Path, temp: &Path) -> bool {
         use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
         use windows_sys::Win32::System::Threading::CreateMutexW;
-        let name: Vec<u16> = MUTEX_NAME.encode_utf16().chain(Some(0)).collect();
+        let name: Vec<u16> = mutex_name_for_root(root)
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() {
             // Without a mutex the app must still start.
@@ -311,32 +347,121 @@ pub mod single_instance {
         }
         let already_running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         if already_running {
-            focus_existing_window();
+            focus_existing_window(temp);
             return false;
         }
         // Leaked on purpose: the handle has to live as long as the process.
         let _ = INSTANCE.set(handle as isize);
+        let _ = std::fs::create_dir_all(temp);
+        let _ = std::fs::write(
+            pid_file_path(temp),
+            std::process::id().to_string().into_bytes(),
+        );
         true
     }
 
     #[cfg(windows)]
-    fn focus_existing_window() {
+    fn focus_existing_window(temp: &Path) {
+        if let Some(pid) = read_owner_pid(temp) {
+            focus_window_of_process(pid);
+        }
+    }
+
+    /// Finds a visible top-level window of process `pid` (by PID, never by
+    /// window title — «ScriptDeck» can be an Explorer folder window).
+    #[cfg(windows)]
+    fn focus_window_of_process(pid: u32) {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
+            ShowWindow, SW_RESTORE,
         };
-        let title: Vec<u16> = "ScriptDeck".encode_utf16().chain(Some(0)).collect();
+
+        struct Search {
+            pid: u32,
+            found: HWND,
+        }
+
+        unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let search = &mut *(lparam as *mut Search);
+            let mut window_pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut window_pid);
+            if window_pid == search.pid && IsWindowVisible(hwnd) != 0 {
+                search.found = hwnd;
+                return 0; // Окно найдено — останавливаем перебор.
+            }
+            1
+        }
+
+        let mut search = Search {
+            pid,
+            found: std::ptr::null_mut(),
+        };
         unsafe {
-            let window = FindWindowW(std::ptr::null(), title.as_ptr());
-            if !window.is_null() {
-                ShowWindow(window, SW_RESTORE);
-                SetForegroundWindow(window);
+            EnumWindows(Some(callback), (&mut search as *mut Search) as isize);
+            if !search.found.is_null() {
+                ShowWindow(search.found, SW_RESTORE);
+                SetForegroundWindow(search.found);
             }
         }
     }
 
     /// No single-instance guard outside Windows: the panel is a Windows app.
     #[cfg(not(windows))]
-    pub fn acquire() -> bool {
+    pub fn acquire(_root: &Path, _temp: &Path) -> bool {
         true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn mutex_is_per_root_case_insensitive_and_not_a_plain_title() {
+            let a = mutex_name_for_root(Path::new(r"C:\Apps\DeckA"));
+            let a_upper = mutex_name_for_root(Path::new(r"c:\APPS\DECKA"));
+            let b = mutex_name_for_root(Path::new(r"C:\Apps\DeckB"));
+            assert_eq!(a, a_upper, "регистр пути на Windows не должен влиять");
+            assert_ne!(a, b, "разные portable-папки — разные мьютексы");
+            assert!(a.starts_with("Local\\ScriptDeckPanel-"), "{a}");
+            let hex = a.trim_start_matches("Local\\ScriptDeckPanel-");
+            assert_eq!(hex.len(), 16);
+            assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+
+        #[test]
+        fn pid_file_lives_in_tmp_and_roundtrips() {
+            let dir = tempfile::tempdir().unwrap();
+            let tmp = dir.path().join("tmp");
+            std::fs::create_dir_all(&tmp).unwrap();
+            let path = pid_file_path(&tmp);
+            assert_eq!(path, tmp.join("instance.pid"));
+            std::fs::write(&path, b"12345").unwrap();
+            assert_eq!(read_owner_pid(&tmp), Some(12345));
+            std::fs::write(&path, b"not-a-pid").unwrap();
+            assert_eq!(read_owner_pid(&tmp), None);
+            assert_eq!(read_owner_pid(&dir.path().join("missing")), None);
+        }
+
+        #[test]
+        fn main_computes_paths_before_single_instance_and_no_find_window_by_title() {
+            let main_src = include_str!("main.rs");
+            let main_code = main_src
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                !main_code.contains(concat!("Find", "WindowW")),
+                "окно не ищется по заголовку FindWindowW"
+            );
+            let beside_pos = main_src.find("PortablePaths::beside(&exe)").unwrap();
+            let acquire_pos = main_src.find("single_instance::acquire(").unwrap();
+            assert!(
+                beside_pos < acquire_pos,
+                "PortablePaths должны вычисляться ДО single_instance::acquire"
+            );
+            assert!(main_src.contains("single_instance::acquire(&paths.root, &paths.temp)"));
+        }
     }
 }

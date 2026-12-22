@@ -51,6 +51,12 @@ pub struct Journal {
 
 impl Journal {
     pub fn new(paths: &PortablePaths) -> Self {
+        // N-20: переносим старые `data/history.db` и `data/history.key` в
+        // `data/history/`, куда выдаётся право изменения службе, не трогая
+        // остальную `data/` (профиль WebView2, `journal.secret` службы).
+        for note in paths.migrate_legacy_history() {
+            let _ = crate::append_log(&paths.logs.join("app.log"), &note);
+        }
         Self {
             keyring: KeyRing::at(&paths.history_key()),
             db_path: paths.history_db(),
@@ -366,6 +372,37 @@ mod tests {
         journal.lock();
         assert!(journal.unlock("старый").is_err());
         journal.unlock("новый").unwrap();
+    }
+
+    #[test]
+    fn legacy_history_files_in_data_are_migrated_and_stay_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        // Имитируем базу предыдущей версии: ключ и база лежат прямо в `data/`.
+        let legacy_ring = deck_history::KeyRing::for_tests(&p.data.join("history.key"));
+        let legacy_key = legacy_ring.set_password("пароль").unwrap();
+        {
+            let store = HistoryStore::open(&p.data.join("history.db"), legacy_key).unwrap();
+            store.record(&record("Старый запуск", "Get-Date")).unwrap();
+        }
+        // WAL-файлы при открытии/закрытии могли быть удалены checkpoint'ом;
+        // миграция переносит существующие файлы целиком.
+        let legacy_journal_dir = p.history_dir();
+        assert!(!legacy_journal_dir.exists());
+        assert!(p.data.join("history.db").exists());
+        assert!(p.data.join("history.key").exists());
+
+        let journal = Journal::for_tests(&p);
+        assert!(p.history_db().exists() && p.history_key().exists());
+        assert!(!p.data.join("history.db").exists());
+        assert!(!p.data.join("history.key").exists());
+        let status = journal.unlock("пароль").unwrap();
+        assert!(status.unlocked, "{status:?}");
+        assert_eq!(journal.page(10).unwrap().rows.len(), 1);
+        assert_eq!(
+            journal.page(10).unwrap().rows[0].button_name,
+            "Старый запуск"
+        );
     }
 
     #[test]
