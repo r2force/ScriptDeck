@@ -37,6 +37,12 @@ pub struct ScriptButton {
     pub confirm: bool,
     pub cron: Option<String>,
     pub enabled: bool,
+    /// Run through the UAC prompt under the administrator token. Windows
+    /// shows the consent dialog (or asks for credentials when the user is not
+    /// an administrator), so the run cannot be silent and cannot be
+    /// scheduled: the service has no interactive token.
+    #[serde(default)]
+    pub elevated: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,6 +118,14 @@ impl Deck {
             }
             if !ids.insert(b.id) {
                 return Err("Идентификаторы кнопок должны быть уникальны".into());
+            }
+            // A scheduled task runs inside the service; the service cannot
+            // answer a UAC prompt, so an elevated button must stay manual.
+            if b.elevated && b.enabled && b.cron.is_some() {
+                return Err(format!(
+                    "Кнопку «{}» нельзя запускать от администратора по расписанию: служба не может показать запрос UAC",
+                    b.name
+                ));
             }
             // One validator for reads and writes: a full cron parse, not
             // just a field count, so IPC and disk agree on what is valid.
@@ -458,6 +472,7 @@ mod tests {
             confirm: false,
             cron: None,
             enabled: true,
+            elevated: false,
         });
         d
     }
@@ -513,6 +528,43 @@ mod tests {
         deck.columns = 4;
         assert_eq!(save_deck(&path, &deck).unwrap(), 1);
         assert_eq!(load_deck(&path).unwrap().columns, 4);
+    }
+
+    /// An elevated button runs through a UAC prompt, so the service cannot
+    /// execute it on a schedule: the panel refuses to save that combination
+    /// instead of silently never running it.
+    #[test]
+    fn an_elevated_button_cannot_be_scheduled() {
+        let mut deck = valid_deck();
+        let button = &mut deck.buttons[0];
+        button.elevated = true;
+        button.enabled = true;
+        button.cron = Some("0 20 * * *".into());
+        let error = deck.validate().expect_err("scheduled elevation is refused");
+        assert!(error.contains("администратора"), "{error}");
+
+        // Manual elevation stays valid, and so does a disabled schedule.
+        deck.buttons[0].enabled = false;
+        assert!(deck.validate().is_ok());
+        deck.buttons[0].enabled = true;
+        deck.buttons[0].cron = None;
+        assert!(deck.validate().is_ok());
+    }
+
+    /// Panels written before the flag existed load as "not elevated".
+    #[test]
+    fn a_panel_without_the_elevated_field_loads() {
+        let mut deck = valid_deck();
+        deck.buttons[0].cron = None;
+        let json = serde_json::to_string(&deck).unwrap();
+        let legacy = json.replace(",\"elevated\":false", "");
+        assert!(
+            !legacy.contains("elevated"),
+            "the field is removed on purpose"
+        );
+        let parsed: Deck = serde_json::from_str(&legacy).unwrap();
+        assert!(!parsed.buttons[0].elevated);
+        assert!(parsed.validate().is_ok());
     }
 
     /// F-19: the lock file of a deleted button used to live forever,

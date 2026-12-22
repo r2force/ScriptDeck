@@ -234,6 +234,12 @@ fn run_windows(
             script_arg
         ),
     };
+    if button.elevated {
+        // UAC runs happen outside the job object and outside the pipes: the
+        // elevated process cannot inherit a handle the unelevated caller
+        // created, so its output is redirected into files.
+        return run_elevated(&root, button, &executed_command, &workdir, cancel, run_id);
+    }
     let mut command = match button.shell {
         Shell::Powershell => {
             let mut c = Command::new(&executable);
@@ -328,6 +334,183 @@ fn run_windows(
         output_truncated: out_truncated || err_truncated,
         error: timed_out.then(|| format!("Превышен тайм-аут {} с", button.timeout_seconds)),
     })
+}
+
+/// Parameter string for `cmd.exe` that runs an already quoted interpreter
+/// command with its output redirected into `stdout`/`stderr` files. Elevated
+/// runs cannot use pipes (the elevated process cannot inherit them), so the
+/// redirection is the only way to see the output.
+///
+/// `cmd /s /c` strips the first and the last quote of the string, which is why
+/// the whole command is wrapped in one more pair.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn elevation_parameters(command: &str, stdout: &Path, stderr: &Path) -> String {
+    format!(
+        "/d /s /c \"{command} >\"{}\" 2>\"{}\"\"",
+        stdout.display(),
+        stderr.display()
+    )
+}
+
+/// Runs the prepared script through the UAC prompt: Windows asks the user to
+/// confirm (or to type administrator credentials when the account is not an
+/// administrator) and the script runs with the administrator token.
+///
+/// Differences from a normal run, by necessity:
+/// * the process is not in a job object and is not suspended, so descendants
+///   are not killed with the parent; a timeout or cancel terminates only the
+///   process the shell started;
+/// * output is collected from files after the process exits;
+/// * cancellation while the UAC prompt is open is not possible — the prompt
+///   belongs to Windows.
+#[cfg(windows)]
+fn run_elevated(
+    root: &Path,
+    button: &ScriptButton,
+    executed_command: &str,
+    workdir: &Path,
+    cancel: Arc<AtomicBool>,
+    run_id: Uuid,
+) -> Result<RunOutput, RunError> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, TerminateProcess, WaitForSingleObject, INFINITE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    /// The user pressed "No" in the UAC dialog.
+    const ERROR_CANCELLED: i32 = 1223;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 258;
+
+    let base = root
+        .join("tmp")
+        .join(format!("scriptdeck-{run_id}-{}", button.id));
+    let out_path = base.with_extension("out");
+    let err_path = base.with_extension("err");
+    // Leftovers of a failed launch must not stay behind: the guard removes
+    // them on every exit path of this function.
+    struct Outputs(PathBuf, PathBuf);
+    impl Drop for Outputs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(&self.1);
+        }
+    }
+    let _outputs = Outputs(out_path.clone(), err_path.clone());
+
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let cmd = system_root.join(r"System32\cmd.exe");
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
+    let verb = wide("runas");
+    let file = wide(&cmd.display().to_string());
+    let parameters = wide(&elevation_parameters(
+        executed_command,
+        &out_path,
+        &err_path,
+    ));
+    let directory = wide(&workdir.display().to_string());
+
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.lpDirectory = directory.as_ptr();
+    info.nShow = SW_HIDE;
+
+    let started = chrono::Local::now();
+    let clock = Instant::now();
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(if error.raw_os_error() == Some(ERROR_CANCELLED) {
+            RunError::Prepare("Запуск отменён в запросе прав администратора (UAC)".into())
+        } else {
+            RunError::Spawn(format!(
+                "Не удалось запустить от имени администратора: {error}"
+            ))
+        });
+    }
+    let process = info.hProcess;
+    if process.is_null() {
+        return Err(RunError::Spawn(
+            "Windows не вернул процесс запущенной команды".into(),
+        ));
+    }
+
+    let limit = Duration::from_secs(button.timeout_seconds.max(1) as u64);
+    let mut cancelled = false;
+    let mut timed_out = false;
+    let mut wait_failed: Option<String> = None;
+    loop {
+        let waited = unsafe { WaitForSingleObject(process, 200) };
+        if waited == WAIT_OBJECT_0 {
+            break;
+        }
+        if waited != WAIT_TIMEOUT {
+            wait_failed = Some(format!("WaitForSingleObject вернул {waited:#x}"));
+            break;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            cancelled = true;
+            unsafe { TerminateProcess(process, 1) };
+            unsafe { WaitForSingleObject(process, INFINITE) };
+            break;
+        }
+        if clock.elapsed() >= limit {
+            timed_out = true;
+            unsafe { TerminateProcess(process, 1) };
+            unsafe { WaitForSingleObject(process, INFINITE) };
+            break;
+        }
+    }
+    let mut code: u32 = 0;
+    let got_code = unsafe { GetExitCodeProcess(process, &mut code) } != 0;
+    unsafe { CloseHandle(process) };
+
+    let (stdout_text, out_truncated) = read_capped(&out_path);
+    let (stderr_text, err_truncated) = read_capped(&err_path);
+    Ok(RunOutput {
+        run_id,
+        button_id: button.id,
+        started_at: started.to_rfc3339(),
+        duration_ms: clock.elapsed().as_millis() as u64,
+        exit_code: got_code.then_some(code as i32),
+        cancelled,
+        timed_out,
+        stdout: stdout_text,
+        stderr: stderr_text,
+        executed_command: format!("(от имени администратора) {executed_command}"),
+        output_truncated: out_truncated || err_truncated,
+        error: wait_failed.or_else(|| {
+            timed_out.then(|| format!("Превышен тайм-аут {} с", button.timeout_seconds))
+        }),
+    })
+}
+
+/// Reads a redirected output file through the same head/tail capture the pipes
+/// use, so an elevated run truncates long output exactly like a normal one.
+#[cfg(windows)]
+fn read_capped(path: &Path) -> (String, bool) {
+    let Ok(file) = std::fs::File::open(path) else {
+        return (String::new(), false);
+    };
+    let mut capture = Capture::default();
+    let mut reader = std::io::BufReader::new(file);
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => capture.push(&buffer[..read]),
+        }
+    }
+    capture.text()
 }
 
 // Used by the Windows-only process code below; other platforms still have to
@@ -732,6 +915,7 @@ mod tests {
             confirm: false,
             cron: None,
             enabled: true,
+            elevated: false,
         };
         write_script(&path, &button).unwrap();
         assert!(fs::read(path).unwrap().starts_with(&[0xEF, 0xBB, 0xBF]));
@@ -759,6 +943,21 @@ mod tests {
         drop(held);
         // Release (or process death) makes a retry possible.
         RunLock::acquire(dir.path(), button).unwrap();
+    }
+
+    /// The elevated run goes through `cmd /s /c`, which strips the outermost
+    /// quote pair; the redirection therefore has to survive one extra pair.
+    #[test]
+    fn elevated_parameters_wrap_the_command_with_redirection() {
+        let line = elevation_parameters(
+            "\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -File \"C:\\app\\tmp\\a.ps1\"",
+            Path::new("C:\\app\\tmp\\a.out"),
+            Path::new("C:\\app\\tmp\\a.err"),
+        );
+        assert_eq!(
+            line,
+            "/d /s /c \"\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -File \"C:\\app\\tmp\\a.ps1\" >\"C:\\app\\tmp\\a.out\" 2>\"C:\\app\\tmp\\a.err\"\""
+        );
     }
 
     /// F-10: the tail of a long output is what names the failure; the old
@@ -799,6 +998,7 @@ mod tests {
             confirm: false,
             cron: None,
             enabled: true,
+            elevated: false,
         };
         // Exclusive creation must fail and must not touch the file.
         assert!(write_script(&path, &button).is_err());

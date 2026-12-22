@@ -156,11 +156,11 @@ fn service_status() -> windows_service::Status {
 
 #[tauri::command(async)]
 fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    log_app(&state.paths, "service install requested");
+    log_app(&state.paths, &service_log_line("install requested"));
     windows_service::request_elevation(&state.paths.root, true).map_err(|error| {
         log_app(
             &state.paths,
-            &format!("service install elevation failed: {error}"),
+            &service_log_line(&format!("install elevation failed: {error}")),
         );
         error
     })
@@ -168,11 +168,11 @@ fn install_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn uninstall_service(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    log_app(&state.paths, "service uninstall requested");
+    log_app(&state.paths, &service_log_line("uninstall requested"));
     windows_service::request_elevation(&state.paths.root, false).map_err(|error| {
         log_app(
             &state.paths,
-            &format!("service uninstall elevation failed: {error}"),
+            &service_log_line(&format!("uninstall elevation failed: {error}")),
         );
         error
     })
@@ -216,6 +216,16 @@ fn record_failure(state: &AppState, button: &deck_core::ScriptButton, source: &s
     if let Err(problem) = history.record(&scriptdeck::failed_summary(button, source, error)) {
         log_app(&state.paths, &format!("History write failed: {problem}"));
     }
+}
+
+/// Every service-related log line carries the Windows service name: the log is
+/// what the user reads before running `sc queryex`, and a line without the
+/// name would not say which service is meant.
+fn service_log_line(message: &str) -> String {
+    format!(
+        "service {} ({message})",
+        scriptdeck::service_ops::SERVICE_NAME
+    )
 }
 
 fn log_app(paths: &PortablePaths, message: &str) {
@@ -284,7 +294,13 @@ fn main() {
                         Ok(()) => "ok".to_owned(),
                         Err(error) => error.clone(),
                     };
-                    log_app(&paths, &format!("elevated {op}: {outcome}"));
+                    log_app(
+                        &paths,
+                        &format!(
+                            "elevated {op} for service {}: {outcome}",
+                            scriptdeck::service_ops::SERVICE_NAME
+                        ),
+                    );
                 }
             }
             windows_service::report_elevated_result(&result);

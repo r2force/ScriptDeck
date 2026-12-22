@@ -12,6 +12,7 @@ terminal yourself.
 | Panel (`ScriptDeck.exe`, manual run) | the logged-in user, no elevation | the saved command through PowerShell or `cmd` |
 | Service (`ScriptDeck.exe --service`, cron) | virtual account `NT SERVICE\ScriptDeck` | the same command, from the same `deck.json` |
 | Installer / uninstaller (`--install-service`, `--uninstall-service`) | the administrator after UAC | `sc.exe`, `icacls` and a copy of the binary |
+| Button marked "run as administrator" | the administrator token after the UAC prompt (credentials are asked when the user is not an administrator) | the saved command, outside any job object |
 
 Consequences worth spelling out:
 
@@ -35,6 +36,10 @@ Consequences worth spelling out:
 - The WebView2 UI trusts the Rust commands, which trust `deck.json`. Validation
   re-runs in Rust (size limits, cron syntax, button ids), but there is no
   signature and no provenance: a modified panel file is not detected.
+- An elevated button cannot be scheduled: the service has no interactive session
+  to answer UAC, and the panel refuses to save that combination. Its output is
+  collected from `tmp/*.out|.err` files, and its child processes are not part of
+  a job object, so they can outlive the run.
 - `deck.json` and `tmp/` are user-writable by design. A local attacker with the
   same account does not need ScriptDeck to run code.
 - Release artifacts are not signed; there is no code-signing certificate and no

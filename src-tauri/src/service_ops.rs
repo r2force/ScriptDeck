@@ -88,6 +88,10 @@ pub struct Status {
     pub installed: bool,
     pub running: bool,
     pub message: Option<String>,
+    /// The Windows service name the panel queries. It travels to the UI and
+    /// into the logs so the user can manage exactly this service from
+    /// PowerShell or `cmd` (`sc queryex ScriptDeck`).
+    pub name: String,
 }
 
 impl Status {
@@ -97,6 +101,7 @@ impl Status {
             installed: false,
             running: false,
             message: Some(message.into()),
+            name: SERVICE_NAME.to_string(),
         }
     }
 
@@ -106,6 +111,7 @@ impl Status {
             installed: state != ServiceState::Missing,
             running: state == ServiceState::Running,
             message: None,
+            name: SERVICE_NAME.to_string(),
         }
     }
 }
@@ -720,6 +726,20 @@ mod tests {
             }
             Ok(ok_output())
         })
+    }
+
+    /// The UI and the logs must name the service, otherwise the user cannot
+    /// tell `sc queryex` which service to look at.
+    #[test]
+    fn the_reported_status_names_the_windows_service() {
+        let tool = scripted_tool();
+        tool.set("query", "STATE : 4  RUNNING");
+        let status = status_with(&tool);
+        assert_eq!(status.name, SERVICE_NAME);
+        assert_eq!(status.name, "ScriptDeck");
+        // The state itself is covered by the parsing tests; here only the name
+        // matters, and it is reported even when the query fails.
+        assert_eq!(Status::error("boom").name, SERVICE_NAME);
     }
 
     #[test]

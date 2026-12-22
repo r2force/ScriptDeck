@@ -6,6 +6,7 @@ import {
 import './deck.css'
 import { open } from '@tauri-apps/plugin-dialog'
 import CronField, { CRON_TEMPLATE } from './CronField'
+import Help from './Help'
 import {
   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
@@ -95,6 +96,7 @@ export default function Deck() {
       timeout: b.timeoutSeconds,
       dir: b.workingDir,
       ask: b.confirm,
+      elevated: b.elevated ?? false,
     }))
     setItems(mapped)
     lastSavedRef.current = panelSignature(deck.columns, deck.rows || 2, deck.buttonSize || 100, mapped)
@@ -155,6 +157,7 @@ export default function Deck() {
           confirm: i.ask,
           cron: i.cron || null,
           enabled: i.active,
+          elevated: i.elevated,
         })),
       }
       const job = saveTail.current
@@ -281,6 +284,7 @@ export default function Deck() {
       name: '',
       cron: '',
       active: false,
+      elevated: false,
     })
   }
 
@@ -435,6 +439,11 @@ export default function Deck() {
   const newItem = !items.some(i => i.id === draft?.id)
   // Пустое поле — «без расписания»; непустое проверяет preview_cron.
   const cronReady = !draft || !draft.cron.trim() || cronOk
+  // Служба не может показать запрос UAC, поэтому кнопка «от администратора»
+  // не может стоять в расписании — сохранение блокируется здесь, а Rust
+  // отвергает такую панель ещё раз при записи.
+  const elevatedSchedule = Boolean(draft?.elevated && draft.active && draft.cron.trim())
+  const canSave = cronReady && !elevatedSchedule
   const serviceLabel = service.state
     ? serviceLabels[service.state] ?? service.state
     : service.running ? 'работает' : service.installed ? 'остановлена' : 'не установлена'
@@ -587,6 +596,8 @@ export default function Deck() {
           </>
         )}
 
+        {page === 4 && <Help />}
+
         {page === 3 && (
           <>
             <div className="pref gridSettings">
@@ -611,7 +622,7 @@ export default function Deck() {
                   <Server />
                   Служба планировщика
                   <span>
-                    Служба: {serviceLabel}
+                    Служба: <code>{service.name || 'ScriptDeck'}</code> — {serviceLabel}
                     {service.message ? ` — ${service.message}` : ''}
                   </span>
                   {!service.installed ? (
@@ -643,6 +654,18 @@ export default function Deck() {
                   Windows запросит права администратора. Задания выполняются от низкопривилегированной
                   учётной записи службы.
                 </p>
+                <details>
+                  <summary>Управление службой из PowerShell или cmd</summary>
+                  <ul className="serviceCommands">
+                    <li><code>sc queryex {service.name || 'ScriptDeck'}</code> — состояние, PID и флаги</li>
+                    <li><code>sc stop {service.name || 'ScriptDeck'}</code> — остановить</li>
+                    <li><code>sc delete {service.name || 'ScriptDeck'}</code> — удалить (только остановленную)</li>
+                    <li><code>taskkill /PID &lt;PID&gt; /F</code> — снять зависший процесс службы</li>
+                  </ul>
+                  <p className="cronHelp">
+                    Полные инструкции, включая порядок действий при зависшей службе, — в разделе «Справка».
+                  </p>
+                </details>
               </>
             )}
             <div className="pref">
@@ -732,6 +755,29 @@ export default function Deck() {
                 <input type="checkbox" checked={draft.ask} onChange={e => setDraft({ ...draft, ask: e.target.checked })} />
                 Подтверждать запуск
               </label>
+              <label className="ask">
+                <input
+                  type="checkbox"
+                  checked={draft.elevated}
+                  onChange={e => setDraft({ ...draft, elevated: e.target.checked })}
+                />
+                Запускать от имени администратора
+              </label>
+              {draft.elevated && (
+                <p className="cronHelp" role="note">
+                  Windows покажет запрос прав (UAC) при каждом запуске; если вы не администратор,
+                  потребуется ввести пароль администратора. Вывод команды собирается из временных
+                  файлов, поэтому кнопку с правами нельзя запускать по расписанию службы и её
+                  дочерние процессы не снимаются вместе с ней.
+                </p>
+              )}
+              {elevatedSchedule && (
+                <p className="cronHelp" role="alert">
+                  Кнопку «от администратора» нельзя включить в расписание службы: служба не может
+                  показать запрос UAC. Снимите галочку «Включено в планировщик» или отключите запуск
+                  от администратора.
+                </p>
+              )}
               <div className="actions">
                 {!newItem && (
                   <button
@@ -749,7 +795,7 @@ export default function Deck() {
                   </button>
                 )}
                 <button type="button" className="control" onClick={close}>Отмена</button>
-                <button className="control gold" type="submit" disabled={!cronReady}>Сохранить</button>
+                <button className="control gold" type="submit" disabled={!canSave}>Сохранить</button>
               </div>
             </form>
           </div>
