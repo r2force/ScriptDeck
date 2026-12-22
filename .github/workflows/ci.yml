@@ -142,3 +142,112 @@ jobs:
           path: staging/ScriptDeck/*
           if-no-files-found: error
           retention-days: 30
+
+  # Contract layout check in headless Chromium (explicitly NOT WebView2).
+  # Uses synthetic __TAURI_INTERNALS__ IPC mock; never touches SCM or real files.
+  visual:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.2
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend install
+        working-directory: frontend
+        run: npm ci
+      - name: Frontend build
+        working-directory: frontend
+        run: npm run build
+      - name: Visual-check unit tests
+        run: node --test scripts/visual-check.test.mjs
+      - name: Headless Chromium layout contract (not WebView2)
+        run: node scripts/visual-check.mjs --out target/visual-check
+      - name: Upload Chromium screenshots and report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: visual-check-${{ github.sha }}
+          path: target/visual-check
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Isolated-VM acceptance kit safety checks ONLY: syntax parse with Windows
+  # PowerShell 5.1, Plan, SelfTest (no SCM/service changes) and negative proof
+  # that Mode Run refuses to run on GitHub-hosted runners.
+  # Real installation/uninstall/UAC run ONLY on a personal snapshot VM via
+  # scripts/vm-acceptance.ps1 -Mode Run -ConfirmIsolatedVm and manual runbook.
+  vm-acceptance:
+    runs-on: "windows-2025"
+    env:
+      CARGO_BUILD_JOBS: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install the pinned toolchain
+        shell: pwsh
+        run: rustup show
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.2
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend install and build (tauri-build expects frontend/dist)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Build vm_harness example
+        shell: pwsh
+        run: cargo build -p scriptdeck --example vm_harness --locked
+      - name: Syntax check with PowerShell 5.1 parser
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          $psPath = Join-Path $env:GITHUB_WORKSPACE 'scripts/vm-acceptance.ps1'
+          [void][System.Management.Automation.Language.Parser]::ParseFile($psPath, [ref]$tokens, [ref]$errors)
+          Write-Host ("Windows PowerShell " + $PSVersionTable.PSVersion.ToString() + " syntax error count: " + $errors.Count)
+          foreach ($err in $errors) {
+            Write-Host ("SYNTAX_ERROR line=" + $err.Extent.StartLineNumber + " id=" + $err.ErrorId)
+          }
+          if ($errors.Count -gt 0) { exit 1 }
+      - name: Mode Plan (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $psPath = Join-Path $env:GITHUB_WORKSPACE 'scripts/vm-acceptance.ps1'
+          $outDir = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/plan'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Plan -OutputDir $outDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Mode SelfTest (no SCM, no service install, no admin requirement)
+        shell: powershell
+        run: |
+          $psPath = Join-Path $env:GITHUB_WORKSPACE 'scripts/vm-acceptance.ps1'
+          $harnessPath = Join-Path $env:GITHUB_WORKSPACE 'target/debug/examples/vm_harness.exe'
+          $outDir = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/selftest'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode SelfTest -HarnessExe $harnessPath -OutputDir $outDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Mode Run refuses on GitHub-hosted without creating test root
+        shell: powershell
+        run: |
+          $psPath = Join-Path $env:GITHUB_WORKSPACE 'scripts/vm-acceptance.ps1'
+          $harnessPath = Join-Path $env:GITHUB_WORKSPACE 'target/debug/examples/vm_harness.exe'
+          $rootLab = Join-Path $env:RUNNER_TEMP 'vm-acceptance-lab-must-not-be-created'
+          $outA = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/run-refused-with-switch'
+          $outB = Join-Path $env:GITHUB_WORKSPACE 'target/vm-acceptance/run-refused-no-switch'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -ConfirmIsolatedVm -HarnessExe $harnessPath -Root $rootLab -OutputDir $outA
+          $codeA = $LASTEXITCODE
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $psPath -Mode Run -HarnessExe $harnessPath -Root $rootLab -OutputDir $outB
+          $codeB = $LASTEXITCODE
+          Write-Host ("Run guard exit codes on GitHub-hosted: A=" + $codeA + ", B=" + $codeB)
+          if ($codeA -ne 2 -or $codeB -ne 2) { exit 1 }
+          if (Test-Path -LiteralPath $rootLab) { Write-Host 'Guard failure: test root folder was created on CI.'; exit 1 }
+      - name: Upload vm-acceptance reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vm-acceptance-plan-selftest-${{ github.sha }}
+          path: target/vm-acceptance
+          if-no-files-found: warn
+          retention-days: 14

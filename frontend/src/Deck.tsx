@@ -380,7 +380,7 @@ export default function Deck() {
             </div>
             {Object.keys(runs).length > 0 ? (
               Object.entries(runs).map(([slot, log]) => (
-                <div className="logBox" key={log.key} style={{ marginBottom: 12 }} data-run-slot={slot}>
+                <div className="logBox spaced" key={log.key} data-run-slot={slot}>
                   <RunDetails
                     log={log}
                     running={!!log.running}

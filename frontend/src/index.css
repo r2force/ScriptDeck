@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import 'tailwindcss/preflight' layer(base);
 @import '@fontsource-variable/onest';
 
 body{margin:0;font-family:'Onest Variable',sans-serif;-webkit-font-smoothing:antialiased}

@@ -12,7 +12,7 @@
 ./scripts/check.sh
 ```
 
-Скрипт останавливается на первой ошибке. Частные шаги F/R/W ниже нужны для точечной отладки.
+Скрипт останавливается на первой ошибке. Частные шаги F/R/W ниже нужны для точечной отладки. Область скриптов разная: `check.sh` (Linux/macOS) выполняет `harness_check`, fmt, тесты и clippy только кросс-платформенных crates (`deck-core`, `deck-runner`, `deck-scheduler`, `deck-history`), затем frontend ci/test/build и, если установлен target `x86_64-pc-windows-gnu`, clippy по workspace для `cfg(windows)`-кода (без target печатает BLOCKED по windows-коду). `check.ps1` (Windows) выполняет `harness_check`, fmt, frontend ci/test/build, `cargo test --workspace --locked` и clippy по всему workspace.
 
 ### Проверка Windows-кода с Linux
 
@@ -48,14 +48,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 Если fmt уже красный на базе, отметить отдельно и выполнить независимые тесты; не переформатировать весь проект в функциональном PR.
 
-CI состоит из jobs `harness` (проверка целостности harness и отсутствия прямых `confirm`/`alert`), `format`, `audit` и `checks`. `format` работает на
-ubuntu-latest: `rustup show` (версию берёт из `rust-toolchain.toml`) и затем
-`cargo fmt --all -- --check`. При расхождении это обычный красный чек с логом
-rustfmt, патч аннотациями больше не отправляется: расхождение разбирается
-локально теми же двумя командами и `git diff`. `audit` прогоняет `npm audit
---audit-level=high`. `checks` (windows-2025) поднимает clippy по всему
-workspace c `-D warnings` после frontend build и сохраняет
-`cargo test -p scriptdeck --lib --locked`. Все actions закреплены полными SHA;
+CI состоит из шести jobs: `harness` (проверка целостности harness и отсутствия прямых `confirm`/`alert`), `format`, `audit`, `checks`, `visual` (юнит-тесты `scripts/visual-check.test.mjs` и контракт вёрстки в headless Chromium — не WebView2) и `vm-acceptance` (windows-2025: разбор `scripts/vm-acceptance.ps1` парсером PowerShell 5.1, `Plan`, `SelfTest` и негативный шаг — отказ `Run` на GitHub-hosted с кодом 2 без создания тестового корня; реальная установка службы в CI запрещена предохранителем). `format` работает на ubuntu-latest: ставит компонент `rustfmt` для активного тулчейна и выполняет `cargo fmt --all -- --check`; при расхождении чек красный, а шаг `publish the formatting diff` повторяет diff аннотацией `::error title=rustfmt::` рядом с чеком (аннотации не отменялись: их же использует `.github/workflows/lockfile.yml` — `::error title=Cargo.lock::` при рассинхроне lock-файла и force-push ветки `lock/<branch>` для подхвата maintainer'ом; разбирать расхождение всё равно локально теми же командами и `git diff`). `audit` (ubuntu-latest) прогоняет `npm audit --audit-level=high`; в YAML нет `continue-on-error`, поэтому падение audit делает job красным наравне с остальными — комментарий в YAML про «allowed to fail without blocking the build» описывает замысел F-17, а не фактическое свойство workflow; про обязательность чеков для слияния решает владелец репозитория, это не настройка workflow. `checks` (windows-2025) гоняет тесты четырёх crates и `cargo test -p scriptdeck --lib --locked`, frontend ci/test/build, clippy по всему workspace c `-D warnings`, `cargo check -p scriptdeck`, `npm exec --prefix frontend -- tauri build --no-bundle`, smoke-запуск EXE (проверяет папки `config`, `data`, `log`, `tmp`) и выгружает staging-артефакт `ScriptDeck-win-x64-<sha>`. Все actions закреплены полными SHA;
 версия Node задаётся в `frontend/package.json` (`engines`) и `.nvmrc`, версия
 Rust — в `rust-toolchain.toml` и `[workspace.package] rust-version`. На других
 ОС не считать пропущенные cfg(windows) тесты выполненными.
@@ -72,11 +65,12 @@ npm run tauri:build
 
 Не запускать Tauri CLI из `frontend`: корневой npm script находит `src-tauri/tauri.conf.json`. Clippy по workspace (`cargo clippy --workspace --all-targets --locked -- -D warnings`) входит в CI. Проверить `git diff --check` и `git status --short`, в том числе lock. При изменениях Tauri сверить имена команд и сериализацию, проверить успешный и ошибочный путь в native-режиме.
 
-Smoke в отдельной чистой папке: скопировать только собранный `target/release/ScriptDeck.exe`, запустить обычным пользователем на Windows с WebView2. Проверить через 8 секунд процесс и `config,data,images,scripts,log,tmp`, закрыть тестовую копию. Не использовать каталог с реальными данными. Это не доказательство работоспособности окна или ZIP.
+Smoke в отдельной чистой папке: скопировать только собранный `target/release/ScriptDeck.exe`, запустить обычным пользователем на Windows с WebView2. Проверить через 8 секунд процесс и созданные папки `config`, `data` (внутри `data/history` и `data/webview`), `log`, `tmp` — папки `images` и `scripts` больше не создаются (F-19), их отсутствие не дефект — и закрыть тестовую копию. Не использовать каталог с реальными данными. Это не доказательство работоспособности окна или ZIP.
 
 ## S / P · отдельные приёмки
 
 - S: [служба](../.agents/skills/scriptdeck-service-check/SKILL.md). Для диагностики в PowerShell использовать `sc.exe query ScriptDeck`, не `sc`.
 - P: [portable](../.agents/skills/scriptdeck-portable-check/SKILL.md). Нужен точный дистрибутив, а не Actions staging.
+- Ручная приёмка на изолированной Windows VM со снимками (UAC Secure Desktop, системные диалоги, перезагрузка, сон, перевод часов/DST, перенос каталога, официальный ZIP): [vm-acceptance](vm-acceptance.md). Автоматический `Mode Run` там же — основа для S, но не заменяет шаги с человеком.
 
 Если среды нет, вернуть BLOCKED и назвать конкретные непроверенные сценарии. Не включать содержимое пользовательских команд, логи вывода и локальные персональные пути в доказательства.
