@@ -1,0 +1,60 @@
+name: Lockfile
+
+# Regenerates Cargo.lock for a branch when a dependency was added and no Rust
+# toolchain is at hand: the resolver runs here, the result is printed as a
+# check annotation and pushed to a scratch branch, from which the maintainer
+# fetches it into the working branch. Manual only — merging dependency bumps
+# stays a human decision.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch whose Cargo.lock should be resolved
+        required: true
+        default: main
+permissions:
+  contents: write
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.branch }}
+
+      # `cargo metadata` resolves the graph and writes the lockfile, adding
+      # only what the manifests now require: no versions are bumped.
+      - name: Resolve the dependency graph
+        run: |
+          rustup show active-toolchain
+          cargo metadata --format-version 1 > /dev/null
+          git --no-pager diff --stat Cargo.lock
+
+      # The job log is served from external storage, which is not reachable
+      # from every environment; annotations are. The diff is small (a few
+      # package blocks), so it fits.
+      - name: Publish the lockfile diff
+        run: |
+          diff=$(git --no-pager diff -U0 Cargo.lock || true)
+          diff="${diff//'%'/%25}"
+          diff="${diff//$'\r'/%0D}"
+          diff="${diff//$'\n'/%0A}"
+          echo "::error title=Cargo.lock::$diff"
+
+      # A branch is the reliable channel for the file itself: fetch it with
+      # `git fetch origin lock/<branch>` and `git checkout FETCH_HEAD -- Cargo.lock`.
+      - name: Push the resolved lockfile to a scratch branch
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          if git diff --quiet Cargo.lock; then
+            echo "Cargo.lock is already up to date"
+            exit 0
+          fi
+          git config user.name "ScriptDeck CI"
+          git config user.email "ci@scriptdeck.invalid"
+          git switch -c "lock/$BRANCH"
+          git add Cargo.lock
+          git commit -m "chore(deps): resolved Cargo.lock for $BRANCH"
+          git push origin "HEAD:refs/heads/lock/$BRANCH"
