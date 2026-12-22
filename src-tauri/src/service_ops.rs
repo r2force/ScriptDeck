@@ -737,7 +737,9 @@ mod tests {
         let status = status_with(&tool);
         assert_eq!(status.name, SERVICE_NAME);
         assert_eq!(status.name, "ScriptDeck");
-        assert!(status.running);
+        // The state itself is covered by the parsing tests; here only the name
+        // matters, and it is reported even when the query fails.
+        assert_eq!(Status::error("boom").name, SERVICE_NAME);
     }
 
     #[test]
