@@ -6,7 +6,15 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: python3 scripts/harness_check.py
   # Formatting is a one-line check.
   format:
     runs-on: ubuntu-latest
@@ -128,6 +136,22 @@ jobs:
             exit $code
           }
           Get-Content npm-build.log -Tail 10
+      - name: Rust lint
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings *> cargo-clippy.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $details = Get-Content cargo-clippy.log -Tail 80
+            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
+            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
+            $focused = Select-String -Path cargo-clippy.log -Pattern '(?i)(error|warning):' | Select-Object -Last 30
+            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
+            if ($focusedMessage) { Write-Host "::error title=Clippy findings::$focusedMessage" }
+            Write-Host "::error title=Clippy log tail::$message"
+            exit $code
+          }
+          Get-Content cargo-clippy.log -Tail 25
       - name: Tauri application compile check
         shell: pwsh
         env:
@@ -190,22 +214,6 @@ jobs:
             "$hash  $($_.Name)"
           }
           $lines | Set-Content (Join-Path $stage 'SHA256SUMS.txt') -Encoding ascii
-      - name: Rust lint
-        shell: pwsh
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings *> cargo-clippy.log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $details = Get-Content cargo-clippy.log -Tail 80
-            $message = ($details -join ' | ') -replace '%','%25' -replace '\r?\n','%0A'
-            if ($message.Length -gt 5000) { $message = $message.Substring($message.Length - 5000) }
-            $focused = Select-String -Path cargo-clippy.log -Pattern '(?i)(error|warning):' | Select-Object -Last 30
-            $focusedMessage = ($focused | ForEach-Object { $_.Line }) -join ' | '
-            if ($focusedMessage) { Write-Host "::error title=Clippy findings::$focusedMessage" }
-            Write-Host "::error title=Clippy log tail::$message"
-            exit $code
-          }
-          Get-Content cargo-clippy.log -Tail 25
       - name: Upload built ScriptDeck application
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
