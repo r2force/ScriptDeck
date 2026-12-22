@@ -8,7 +8,7 @@ import {
   GripVertical, ChevronLeft, ChevronRight, Clock3, ShieldCheck,
 } from 'lucide-react'
 import exampleButtons from './button-examples.json'
-import type { RunSummary, Shell } from './ipc'
+import type { RunDetails as RunDetailsWire, RunSummary, Shell } from './ipc'
 
 export const pages = ['Панель', 'Расписание', 'Журнал', 'Настройки', 'Справка']
 export const symbols = [LayoutGrid, CalendarDays, History, Settings2, BookOpen]
@@ -44,8 +44,9 @@ export function cronSummary(item: Item) {
   return item.active ? 'включено в планировщик' : 'выключено'
 }
 
-// Journal row as the UI shows it; `summaryOnly` marks rows that come
-// from the encrypted store (no command text, no output by design).
+// Journal row as the UI shows it. The command and the output of a stored
+// row do not arrive with the row: they are decrypted on demand, so `Log`
+// carries them only for the run that is on screen right now.
 export type Log = {
   key: string
   nativeId?: string
@@ -64,7 +65,6 @@ export type Log = {
   error?: string | null
   timedOut?: boolean
   running?: boolean
-  summaryOnly?: boolean
 }
 
 const demoTimes = ['14:32:08', '14:25:41', '14:00:00', '13:56:20', '12:11:02', '11:45:09']
@@ -92,19 +92,46 @@ export function Waves({ n }: { n: number }) {
   )
 }
 
-export function RunDetails({ log, running = false, onCancel }: { log: Log | null; running?: boolean; onCancel?: () => void }) {
+// Details shown for the run that just finished (`log.stdout`) and for a
+// journal row that arrived from `get_run_details`. `details === undefined`
+// means "not fetched yet" for a stored row; `null` means the record exists
+// but carries no details.
+export function RunDetails({ log, details, pending = false, running = false, onCancel }: {
+  log: Log | null
+  details?: RunDetailsWire | null
+  pending?: boolean
+  running?: boolean
+  onCancel?: () => void
+}) {
   if (!log) {
     return <div className="console">{running ? 'Подготовка запуска…' : 'Нет подробностей запуска.'}</div>
   }
-  const output = [
-    log.stdout && `STDOUT:\n${log.stdout}`,
-    log.stderr && `STDERR:\n${log.stderr}`,
-    log.error && `Ошибка: ${log.error}`,
-  ].filter(Boolean).join('\n\n')
+  const inline = log.command || log.stdout || log.stderr
+    ? {
+        command: log.command || '',
+        executedCommand: '',
+        workingDir: '',
+        stdout: log.stdout || '',
+        stderr: log.stderr || '',
+        outputTruncated: false,
+      }
+    : null
+  const shown = details === undefined ? inline : details
+  const output = shown
+    ? [
+        shown.stdout && `STDOUT:\n${shown.stdout}${shown.outputTruncated ? '\n… вывод сокращён' : ''}`,
+        shown.stderr && `STDERR:\n${shown.stderr}`,
+        log.error && `Ошибка: ${log.error}`,
+      ].filter(Boolean).join('\n\n')
+    : ''
   return (
     <section className="runDetails">
       <dl>
-        {log.command && (<><dt>Команда</dt><dd><code>{log.command}</code></dd></>)}
+        {shown?.command && (<><dt>Команда</dt><dd><code>{shown.command}</code></dd></>)}
+        {shown?.executedCommand && shown.executedCommand !== shown.command && (
+          <><dt>Выполнено</dt><dd><code>{shown.executedCommand}</code></dd></>
+        )}
+        {shown?.workingDir && (<><dt>Рабочая папка</dt><dd><code>{shown.workingDir}</code></dd></>)}
         <dt>Интерпретатор</dt><dd>{log.shellName || '—'}</dd>
         <dt>Источник</dt><dd>{log.source || (log.auto ? 'Расписание' : 'Вручную')}</dd>
         <dt>Запуск</dt><dd>{log.time}</dd>
@@ -113,12 +140,12 @@ export function RunDetails({ log, running = false, onCancel }: { log: Log | null
       </dl>
       <h3>Вывод команды</h3>
       <pre>
-        {output ||
-          (running
-            ? 'Ожидание вывода…'
-            : log.summaryOnly
-              ? 'Журнал хранит зашифрованную сводку: без текста команд и вывода.'
-              : 'Вывод отсутствует.')}
+        {running
+          ? 'Ожидание вывода…'
+          : output ||
+            (pending
+              ? 'Расшифровываем запись…'
+              : 'У этой записи нет сохранённых подробностей: она создана до того, как журнал начал хранить команду и вывод.')}
       </pre>
       {running && onCancel && (
         <button className="control" onClick={onCancel}><Square />Остановить</button>
@@ -148,7 +175,6 @@ export function logFromSummary(row: RunSummary, items: Item[]): Log {
     exitCode: row.exitCode,
     error: row.error,
     timedOut: row.timedOut,
-    summaryOnly: true,
   }
 }
 

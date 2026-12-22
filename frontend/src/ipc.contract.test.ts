@@ -61,6 +61,13 @@ describe('the IPC contract matches Rust', () => {
     expect(tsFields(ipc, 'JournalPage').sort()).toEqual(rustStruct(history, 'HistoryPage').sort())
   })
 
+  it('the journal details and the journal status keep the same fields', () => {
+    const history = read('crates/history/src/lib.rs')
+    expect(tsFields(ipc, 'RunDetails').sort()).toEqual(rustStruct(history, 'RunDetails').sort())
+    const journal = read('src-tauri/src/journal.rs')
+    expect(tsFields(ipc, 'JournalStatus').sort()).toEqual(rustStruct(journal, 'JournalStatus').sort())
+  })
+
   it('the service status keeps the same fields', () => {
     const service = read('src-tauri/src/service_ops.rs')
     expect(tsFields(ipc, 'ServiceStatus').sort()).toEqual(rustStruct(service, 'Status').sort())

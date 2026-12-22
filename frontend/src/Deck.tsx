@@ -1,16 +1,19 @@
-import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import {
   Play, Plus, ArrowRight, Check, X, Hand, CalendarClock, ChevronRight, SlidersHorizontal,
-  Trash2, Pause, Menu, Monitor, RotateCcw, TriangleAlert, Terminal, Server,
+  Trash2, Pause, Menu, Monitor, RotateCcw, TriangleAlert, Terminal, Server, Lock, LockOpen,
 } from 'lucide-react'
 import './deck.css'
 import { open } from '@tauri-apps/plugin-dialog'
 import CronField, { CRON_TEMPLATE } from './CronField'
 import Help from './Help'
 import {
-  getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
+  getDeck, putDeck, getRuns, getRunDetails, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
-  type Deck as DeckWire, type ServiceStatus, type Shell,
+  journalStatus, journalUnlock, journalLock, journalSetPassword, journalChangePassword,
+  journalReset,
+  type Deck as DeckWire, type JournalStatus, type RunDetails as RunDetailsWire,
+  type ServiceStatus, type Shell,
 } from './ipc'
 import {
   pages, symbols, icons, colors, initial, demoJournal, cronSummary, Pad, RunDetails,
@@ -54,6 +57,21 @@ export default function Deck() {
   const [conflict, setConflict] = useState(false)
   const [previews, setPreviews] = useState<Record<number, string[]>>({})
   const [service, setService] = useState<ServiceStatus>({ installed: false, running: false })
+  // Журнал зашифрован паролем: пока ключа нет, список записей пуст, а
+  // подробности расшифровать нельзя.
+  const emptyJournalStatus: JournalStatus = {
+    password: false, legacy: false, unlocked: false, pending: 0, error: null,
+  }
+  const [journalState, setJournalState] = useState<JournalStatus>(emptyJournalStatus)
+  const [unlockPassword, setUnlockPassword] = useState('')
+  const [unlockError, setUnlockError] = useState('')
+  // Расшифрованные подробности по ключу записи: undefined — ещё не читали,
+  // null — у записи их нет.
+  const [journalDetails, setJournalDetails] = useState<Record<string, RunDetailsWire | null>>({})
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [repeatPassword, setRepeatPassword] = useState('')
+  const [passwordNotice, setPasswordNotice] = useState('')
 
   const drag = useRef(-1)
   // Схемная версия (неизменна) и ревизия данных (растёт при каждой записи) —
@@ -187,9 +205,25 @@ export default function Deck() {
     return () => window.clearTimeout(timer)
   }, [items, cols, rows, buttonSize, loaded, retryToken])
 
-  // Journal + service status refresh while the window is open.
+  // Состояние журнала: заперт ли он, сколько запусков ждут пароля. Пароль
+  // в памяти процесса, поэтому опрос дешёвый и без расшифровки.
   useEffect(() => {
     if (!nativeApp || !loaded) return
+    let live = true
+    const refresh = () => {
+      journalStatus()
+        .then(status => { if (live) setJournalState(status) })
+        .catch(() => {})
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 2000)
+    return () => { live = false; window.clearInterval(timer) }
+  }, [loaded])
+
+  // Список журнала читается только при открытом журнале: без ключа бэкенд
+  // возвращает пустую страницу с locked: true.
+  useEffect(() => {
+    if (!nativeApp || !loaded || !journalState.unlocked) return
     let live = true
     const tick = () => {
       getRuns()
@@ -205,7 +239,7 @@ export default function Deck() {
     tick()
     const timer = window.setInterval(tick, 5000)
     return () => { live = false; window.clearInterval(timer) }
-  }, [loaded])
+  }, [loaded, journalState.unlocked])
 
   // The settings page polls cron previews for the current window.
   useEffect(() => {
@@ -237,6 +271,99 @@ export default function Deck() {
   function close() {
     setDraft(null)
     toggle(false)
+  }
+
+  // --- Журнал: пароль и расшифровка -------------------------------------
+
+  function unlockJournal(event: FormEvent) {
+    event.preventDefault()
+    // Пустой пароль допустим только для журнала, который ещё не защищён
+    // паролем (старый ключевой файл): иначе кнопка заблокирована.
+    setUnlockError('')
+    journalUnlock(unlockPassword)
+      .then(status => {
+        setJournalState(status)
+        setUnlockPassword('')
+        setDetails({})
+      })
+      .catch(error => setUnlockError(String(error)))
+  }
+
+  function lockJournal() {
+    journalLock()
+      .then(status => { setJournalState(status); setJournal([]); setDetails({}) })
+      .catch(error => setNotice(String(error)))
+  }
+
+  function setDetails(map: Record<string, RunDetailsWire | null>) {
+    setJournalDetails(() => map)
+  }
+
+  // Подробности читаются по одному разу на запись: они расшифровываются на
+  // бэкенде, показываются по требованию и остаются в памяти окна.
+  function toggleEntry(log: Log) {
+    if (openEntry === log.key) {
+      setOpenEntry(null)
+      return
+    }
+    setOpenEntry(log.key)
+    if (journalDetails[log.key] !== undefined) return
+    getRunDetails(log.key)
+      .then(details => setJournalDetails(current => ({ ...current, [log.key]: details })))
+      .catch(() => setJournalDetails(current => ({ ...current, [log.key]: null })))
+  }
+
+  function applyJournalStatus(status: JournalStatus) {
+    setJournalState(status)
+    if (status.unlocked) {
+      // После разблокировки ждавшие запуски уже записаны бэкендом.
+      setNotice('')
+    }
+  }
+
+  function saveJournalPassword(event: FormEvent) {
+    event.preventDefault()
+    setPasswordNotice('')
+    journalSetPassword(newPassword)
+      .then(status => {
+        applyJournalStatus(status)
+        setNewPassword('')
+        setRepeatPassword('')
+        setPasswordNotice('Пароль журнала задан. Команды и вывод запусков теперь шифруются им.')
+      })
+      .catch(error => setPasswordNotice(String(error)))
+  }
+
+  function changeJournalPassword(event: FormEvent) {
+    event.preventDefault()
+    setPasswordNotice('')
+    journalChangePassword(currentPassword, newPassword)
+      .then(status => {
+        applyJournalStatus(status)
+        setCurrentPassword('')
+        setNewPassword('')
+        setRepeatPassword('')
+        setPasswordNotice('Пароль журнала изменён. Старые записи остались читаемыми.')
+      })
+      .catch(error => setPasswordNotice(String(error)))
+  }
+
+  function forgetJournalPassword(event: FormEvent) {
+    event.preventDefault()
+    if (!confirm('Сбросить пароль журнала? Все записи журнала будут удалены: старый ключ восстановить нельзя.')) {
+      return
+    }
+    setPasswordNotice('')
+    journalReset(newPassword)
+      .then(status => {
+        applyJournalStatus(status)
+        setJournal([])
+        setDetails({})
+        setNewPassword('')
+        setRepeatPassword('')
+        setPasswordNotice('Журнал сброшен: записи удалены, задан новый пароль.')
+      })
+      .catch(error => setPasswordNotice(String(error)))
   }
 
   // Explicit recovery after "панель изменена в другом окне": pull the stored
@@ -436,6 +563,9 @@ export default function Deck() {
   }
 
   const matches = journal.filter(l => filter === 'Все' || filter === l.result)
+  // Пароль журнала повторён верно и не пуст — иначе кнопки задания пароля
+  // не активны.
+  const passwordReady = newPassword.length >= 4 && newPassword === repeatPassword
   const newItem = !items.some(i => i.id === draft?.id)
   // Пустое поле — «без расписания»; непустое проверяет preview_cron.
   const cronReady = !draft || !draft.cron.trim() || cronOk
@@ -559,40 +689,100 @@ export default function Deck() {
 
         {page === 2 && (
           <>
-            <div className="logTitle"><h2>Журнал запусков</h2></div>
-            {skippedRuns > 0 && (
-              <p role="status">
-                {skippedRuns} записей не удалось прочитать: возможно, потерян ключ истории.
-                Остальные записи показаны ниже.
-              </p>
-            )}
-            <div className="logBox">
-              <div className="entry headings">
-                <span>Скрипт</span><span>Источник</span><span>Время</span><span>Длительность</span><span>Статус</span><span />
-              </div>
-              {matches.map(l => {
-                const Icon = icons[l.icon]
-                const opened = openEntry === l.key
-                return (
-                  <Fragment key={l.key}>
-                    <button className="entry" onClick={() => setOpenEntry(opened ? null : l.key)}>
-                      <span><Icon size={19} color={colors[l.icon]} />{l.name}</span>
-                      <span>{l.auto ? <CalendarClock size={16} /> : <Hand size={16} />}{l.auto ? 'Расписание' : 'Вручную'}</span>
-                      <span>{l.time}</span>
-                      <span>{l.duration === '—' ? '—' : l.duration + ' с'}</span>
-                      <span className={'result ' + (l.result === 'Успешно' ? 'ok' : l.result === 'Ошибка' ? 'err' : '')}><i />{l.result}</span>
-                      <ChevronRight size={16} className={opened ? 'turned' : ''} />
-                    </button>
-                    {opened && (
-                      <div className="entryDetails">
-                        <RunDetails log={l} />
-                      </div>
-                    )}
-                  </Fragment>
-                )
-              })}
-              {!matches.length && <p>Нет запусков с этим статусом.</p>}
+            <div className="logTitle">
+              <h2>Журнал запусков</h2>
+              {nativeApp && journalState.unlocked && (
+                <button className="control" onClick={lockJournal}><Lock />Заблокировать</button>
+              )}
             </div>
+            {nativeApp && !journalState.unlocked ? (
+              <form className="journalGate" onSubmit={unlockJournal}>
+                <Lock size={28} />
+                <h3>Журнал зашифрован</h3>
+                {journalState.password ? (
+                  <p>
+                    Команда, рабочая папка и вывод каждого запуска хранятся только в
+                    зашифрованном виде. Введите пароль журнала, чтобы прочитать записи.
+                  </p>
+                ) : journalState.legacy ? (
+                  <p>
+                    Журнал зашифрован ключом из файла и пока открывается без пароля.
+                    Откройте его и задайте пароль в «Настройках» — старые записи останутся.
+                  </p>
+                ) : (
+                  <p>
+                    Пароль журнала не задан, поэтому журнал не ведётся. Задайте пароль
+                    в «Настройках»: им шифруются команды и вывод запусков.
+                  </p>
+                )}
+                <label>Пароль журнала
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={unlockPassword}
+                    onChange={e => setUnlockPassword(e.target.value)}
+                  />
+                </label>
+                <button
+                  className="control gold"
+                  type="submit"
+                  disabled={journalState.password && !unlockPassword}
+                >
+                  <LockOpen />Открыть журнал
+                </button>
+                {journalState.pending > 0 && (
+                  <p role="status">
+                    {journalState.pending} запусков готовы, но ждут пароля: они запишутся в
+                    журнал сразу после разблокировки.
+                  </p>
+                )}
+                {unlockError && <p role="alert">{unlockError}</p>}
+              </form>
+            ) : (
+              <>
+                {skippedRuns > 0 && (
+                  <p role="status">
+                    {skippedRuns} записей не удалось прочитать: возможно, журнал сбросили
+                    и записи остались от старого ключа. Остальные записи показаны ниже.
+                  </p>
+                )}
+                <div className="logBox">
+                  <div className="entry headings">
+                    <span>Скрипт</span><span>Источник</span><span>Время</span><span>Длительность</span><span>Статус</span><span />
+                  </div>
+                  {matches.map(l => {
+                    const Icon = icons[l.icon]
+                    const opened = openEntry === l.key
+                    return (
+                      <Fragment key={l.key}>
+                        <button className="entry" onClick={() => toggleEntry(l)}>
+                          <span><Icon size={19} color={colors[l.icon]} />{l.name}</span>
+                          <span>{l.auto ? <CalendarClock size={16} /> : <Hand size={16} />}{l.auto ? 'Расписание' : 'Вручную'}</span>
+                          <span>{l.time}</span>
+                          <span>{l.duration === '—' ? '—' : l.duration + ' с'}</span>
+                          <span className={'result ' + (l.result === 'Успешно' ? 'ok' : l.result === 'Ошибка' ? 'err' : '')}><i />{l.result}</span>
+                          <ChevronRight size={16} className={opened ? 'turned' : ''} />
+                        </button>
+                        {opened && (
+                          <div className="entryDetails">
+                            {l.nativeId ? (
+                              <RunDetails
+                                log={l}
+                                details={journalDetails[l.key]}
+                                pending={journalDetails[l.key] === undefined}
+                              />
+                            ) : (
+                              <RunDetails log={l} />
+                            )}
+                          </div>
+                        )}
+                      </Fragment>
+                    )
+                  })}
+                  {!matches.length && <p>Нет запусков с этим статусом.</p>}
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -618,6 +808,110 @@ export default function Deck() {
             </div>
             {nativeApp && (
               <>
+                <div className="pref journalPassword">
+                  <Lock />
+                  Шифрование журнала
+                  <span>
+                    {journalState.password
+                      ? 'Журнал защищён паролем: команда, рабочая папка и вывод каждого запуска хранятся зашифрованными.'
+                      : journalState.legacy
+                        ? 'Журнал пока зашифрован ключом из файла. Задайте пароль — старые записи останутся читаемыми.'
+                        : 'Пароль не задан, журнал не ведётся. Пароль нужен и службе: без него она не устанавливается.'}
+                  </span>
+                  {!journalState.password ? (
+                    <form className="passwordForm" onSubmit={saveJournalPassword}>
+                      <label>Новый пароль
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={newPassword}
+                          onChange={e => setNewPassword(e.target.value)}
+                        />
+                      </label>
+                      <label>Повтор пароля
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={repeatPassword}
+                          onChange={e => setRepeatPassword(e.target.value)}
+                        />
+                      </label>
+                      <button className="control gold" type="submit" disabled={!passwordReady}>
+                        <Lock />Задать пароль
+                      </button>
+                      <small>
+                        Пароль не хранится на диске: им выводится ключ журнала. Забытый пароль
+                        восстановить нельзя — останется только сбросить журнал.
+                      </small>
+                    </form>
+                  ) : (
+                    <>
+                      <form className="passwordForm" onSubmit={changeJournalPassword}>
+                        <label>Текущий пароль
+                          <input
+                            type="password"
+                            autoComplete="current-password"
+                            value={currentPassword}
+                            onChange={e => setCurrentPassword(e.target.value)}
+                          />
+                        </label>
+                        <label>Новый пароль
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={newPassword}
+                            onChange={e => setNewPassword(e.target.value)}
+                          />
+                        </label>
+                        <label>Повтор
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={repeatPassword}
+                            onChange={e => setRepeatPassword(e.target.value)}
+                          />
+                        </label>
+                        <button
+                          className="control"
+                          type="submit"
+                          disabled={!currentPassword || !passwordReady}
+                        >
+                          Сменить пароль
+                        </button>
+                      </form>
+                      <details className="passwordReset">
+                        <summary>Забыли пароль?</summary>
+                        <form className="passwordForm" onSubmit={forgetJournalPassword}>
+                          <p>
+                            Сброс создаёт новый ключ, поэтому старые записи журнала удаляются
+                            безвозвратно. Служба продолжит писать журнал: ключ для неё
+                            запечатывается заново.
+                          </p>
+                          <label>Новый пароль
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              value={newPassword}
+                              onChange={e => setNewPassword(e.target.value)}
+                            />
+                          </label>
+                          <label>Повтор
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              value={repeatPassword}
+                              onChange={e => setRepeatPassword(e.target.value)}
+                            />
+                          </label>
+                          <button className="control" type="submit" disabled={!passwordReady}>
+                            Сбросить журнал и задать пароль
+                          </button>
+                        </form>
+                      </details>
+                    </>
+                  )}
+                  {passwordNotice && <p role="status">{passwordNotice}</p>}
+                </div>
                 <div className="pref">
                   <Server />
                   Служба планировщика
@@ -626,14 +920,26 @@ export default function Deck() {
                     {service.message ? ` — ${service.message}` : ''}
                   </span>
                   {!service.installed ? (
-                    <button
-                      className="control gold"
-                      onClick={() => installService()
-                        .then(() => setNotice('Открыт запрос прав администратора. Подтвердите его, чтобы установить службу.'))
-                        .catch(e => setNotice(String(e)))}
-                    >
-                      Установить службу
-                    </button>
+                    <>
+                      <button
+                        className="control gold"
+                        disabled={!journalState.password}
+                        title={journalState.password
+                          ? ''
+                          : 'Сначала задайте пароль журнала: служба пишет журнал и должна уметь его читать'}
+                        onClick={() => installService()
+                          .then(() => setNotice('Открыт запрос прав администратора. Подтвердите его, чтобы установить службу.'))
+                          .catch(e => setNotice(String(e)))}
+                      >
+                        Установить службу
+                      </button>
+                      {!journalState.password && (
+                        <small role="note">
+                          Установка недоступна, пока не задан пароль журнала: служба пишет
+                          журнал запусков и получает тот же ключ, запечатанный для этой машины.
+                        </small>
+                      )}
+                    </>
                   ) : (
                     <button
                       className="control"

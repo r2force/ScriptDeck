@@ -33,8 +33,9 @@ export type Deck = {
   buttons: BackendButton[]
 }
 
-// Encrypted journal row. By design it carries no command text and no
-// stdout/stderr (AGENTS.md, plan R9).
+// Encrypted journal row: the summary. The command text and the output are
+// part of the same encrypted record and come from `get_run_details` only
+// after the journal is unlocked.
 export type RunSummary = {
   // The wire field is `id`: with `rename_all = "camelCase"` serde maps
   // `RunSummary.id` to `id`, not to `runId`. The contract test
@@ -91,17 +92,71 @@ export const getDeck = () => invoke<Deck>('get_deck')
 
 export const putDeck = (deck: Deck) => invoke<number>('put_deck', { deck })
 
-// One page of the journal plus rows the store could not decode (a lost
+// One page of the journal plus rows the store could not decode (a replaced
 // key, a damaged payload): the UI reports the count instead of showing an
-// unexplained empty journal.
+// unexplained empty journal. `locked` means the page is empty because the
+// journal password has not been entered, not because there is nothing to
+// show.
 export type JournalPage = {
   rows: RunSummary[]
   skipped: number
+  locked: boolean
+}
+
+// What the UI knows about the journal without decrypting anything.
+export type JournalStatus = {
+  // A password protects the journal.
+  password: boolean
+  // The journal still uses the pre-password raw key: it opens without a
+  // password and setting one keeps the old records.
+  legacy: boolean
+  // The key is in memory: rows can be listed and written.
+  unlocked: boolean
+  // Runs that finished while the journal was locked (kept in memory by the
+  // backend until the password is entered).
+  pending: number
+  error: string | null
+}
+
+// The rest of one encrypted record: what ran, where, and what it printed.
+export type RunDetails = {
+  command: string
+  executedCommand: string
+  workingDir: string
+  stdout: string
+  stderr: string
+  outputTruncated: boolean
 }
 
 // May reject when the encrypted store is unavailable; callers fall
 // back to an empty journal instead of breaking the panel.
 export const getRuns = () => invoke<JournalPage>('get_runs')
+
+// Command and output of one run, decrypted on demand. `null` — the record
+// has no details (written before they were stored, or the run never
+// started).
+export const getRunDetails = (runId: string) =>
+  invoke<RunDetails | null>('get_run_details', { runId })
+
+export const journalStatus = () => invoke<JournalStatus>('journal_status')
+
+// The password is sent to the backend and never stored in the frontend.
+export const journalUnlock = (password: string) =>
+  invoke<JournalStatus>('journal_unlock', { password })
+
+export const journalLock = () => invoke<JournalStatus>('journal_lock')
+
+// Sets the password of a journal that has none (the old records stay
+// readable: the data key is wrapped, not replaced).
+export const journalSetPassword = (password: string) =>
+  invoke<JournalStatus>('journal_set_password', { password })
+
+export const journalChangePassword = (current: string, next: string) =>
+  invoke<JournalStatus>('journal_change_password', { current, next })
+
+// Forgets the old password: a new key, the old records are deleted.
+export const journalReset = (password: string) =>
+  invoke<JournalStatus>('journal_reset', { password })
 
 // `expectedRevision` — ревизия, которую видит пользователь. Бэкенд сверяет её
 // с файлом и отказывает, если запускается не та версия команды.

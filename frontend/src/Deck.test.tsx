@@ -44,6 +44,18 @@ const summaryFixture={
   error:null,
 }
 
+const unlockedJournal={password:true,legacy:false,unlocked:true,pending:0,error:null}
+const lockedJournal={password:true,legacy:false,unlocked:false,pending:0,error:null}
+
+const detailsFixture={
+  command:"Write-Output 'бэкап'",
+  executedCommand:"powershell -Command Write-Output 'бэкап'",
+  workingDir:'C:\\work',
+  stdout:'бэкап завершён',
+  stderr:'',
+  outputTruncated:false,
+}
+
 const runOutputFixture={
   runId:'33333333-3333-3333-3333-333333333333',
   buttonId:'11111111-1111-1111-1111-111111111111',
@@ -113,7 +125,9 @@ describe('journal from the encrypted store',()=>{
   it('renders rows from get_runs and expands the summary inline, not in a dialog',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve(deckFixture)
-      if(cmd==='get_runs')return Promise.resolve({rows:[summaryFixture],skipped:0})
+      if(cmd==='get_runs')return Promise.resolve({rows:[summaryFixture],skipped:0,locked:false})
+      if(cmd==='journal_status')return Promise.resolve(unlockedJournal)
+      if(cmd==='get_run_details')return Promise.resolve(detailsFixture)
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       return Promise.resolve(1)
     })
@@ -121,8 +135,57 @@ describe('journal from the encrypted store',()=>{
     await userEvent.click(screen.getByRole('button',{name:'Журнал'}))
     expect(await screen.findByText('Бэкап-журнал')).toBeInTheDocument()
     await userEvent.click(screen.getByText('Бэкап-журнал'))
-    expect(await screen.findByText(/без текста команд/)).toBeInTheDocument()
+    // The command and the output come from the decrypted record, not from
+    // the row: the row itself never carried them.
+    expect(await screen.findByText(/^Write-Output 'бэкап'$/)).toBeInTheDocument()
+    expect(await screen.findByText(/бэкап завершён/)).toBeInTheDocument()
+    expect(invokeMock).toHaveBeenCalledWith('get_run_details',{runId:summaryFixture.id})
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('asks for the journal password before showing any row',async()=>{
+    const passwords:string[]=[]
+    invokeMock.mockImplementation((cmd:string,args?:{password?:string})=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='get_runs')return Promise.resolve({rows:[summaryFixture],skipped:0,locked:false})
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
+      if(cmd==='journal_status')return Promise.resolve(passwords.length?unlockedJournal:lockedJournal)
+      if(cmd==='journal_unlock'){
+        if(args?.password!=='верный пароль')return Promise.reject('Неверный пароль журнала')
+        passwords.push(args.password)
+        return Promise.resolve(unlockedJournal)
+      }
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(screen.getByRole('button',{name:'Журнал'}))
+    expect(await screen.findByRole('heading',{name:'Журнал зашифрован'})).toBeInTheDocument()
+    expect(screen.queryByText('Бэкап-журнал')).not.toBeInTheDocument()
+    const open=screen.getByRole('button',{name:/Открыть журнал/})
+    expect(open).toBeDisabled()
+    await userEvent.type(screen.getByLabelText('Пароль журнала'),'неверный пароль')
+    await userEvent.click(open)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Неверный пароль журнала')
+    await userEvent.clear(screen.getByLabelText('Пароль журнала'))
+    await userEvent.type(screen.getByLabelText('Пароль журнала'),'верный пароль')
+    await userEvent.click(screen.getByRole('button',{name:/Открыть журнал/}))
+    expect(await screen.findByText('Бэкап-журнал')).toBeInTheDocument()
+    expect(invokeMock).toHaveBeenCalledWith('journal_unlock',{password:'верный пароль'})
+  })
+
+  it('hides the service install button until the journal has a password',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
+      if(cmd==='journal_status')return Promise.resolve({...lockedJournal,password:false})
+      if(cmd==='service_status')return Promise.resolve({state:'missing',installed:false,running:false,name:'ScriptDeck'})
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0,locked:true})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(screen.getByRole('button',{name:'Настройки'}))
+    const install=await screen.findByRole('button',{name:/Установить службу/})
+    expect(install).toBeDisabled()
+    expect(screen.getByRole('note')).toHaveTextContent(/Сначала|пароль журнала|Установка недоступна/)
   })
 
   it('saves the administrator flag of a button',async()=>{
@@ -198,7 +261,8 @@ describe('journal from the encrypted store',()=>{
   it('reports unreadable journal rows instead of an empty journal',async()=>{
     invokeMock.mockImplementation((cmd:string)=>{
       if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[]})
-      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:3})
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:3,locked:false})
+      if(cmd==='journal_status')return Promise.resolve(unlockedJournal)
       if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false})
       return Promise.resolve(1)
     })
