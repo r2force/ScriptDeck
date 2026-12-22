@@ -119,7 +119,10 @@ pub fn status(root: &Path) -> Status {
     // flash a console window.
     let base = service_ops::status_with(&RealTool);
     match InstallLayout::program_files() {
-        Ok(layout) => service_ops::note_other_root(&layout, root, base),
+        Ok(layout) => {
+            let base = service_ops::note_other_root(&layout, root, base);
+            service_ops::note_version_mismatch(&layout, base)
+        }
         Err(_) => base,
     }
 }

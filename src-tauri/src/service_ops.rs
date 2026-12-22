@@ -242,6 +242,13 @@ impl InstallLayout {
         self.install_dir.join("ScriptDeckService.exe")
     }
 
+    /// Records `CARGO_PKG_VERSION` of the binary installed into Program Files
+    /// (N-17: Program Files keeps a copy from install time even after the
+    /// portable folder's EXE is updated).
+    pub fn version_file(&self) -> PathBuf {
+        self.install_dir.join("version.txt")
+    }
+
     fn marker(&self) -> PathBuf {
         self.install_dir.join("root.txt")
     }
@@ -270,6 +277,24 @@ pub fn bound_elsewhere(layout: &InstallLayout, root: &Path) -> Option<PathBuf> {
 pub fn note_other_root(layout: &InstallLayout, root: &Path, mut status: Status) -> Status {
     if let Some(other) = bound_elsewhere(layout, root) {
         let note = format!("Служба обслуживает другую папку: {}", other.display());
+        status.message = Some(match status.message.take() {
+            Some(existing) if !existing.is_empty() => format!("{existing}. {note}"),
+            _ => note,
+        });
+    }
+    status
+}
+
+/// Appends «Переустановите службу (v{old} → v{new})» when `version.txt` next
+/// to the installed service binary differs from this binary's version (N-17).
+pub fn note_version_mismatch(layout: &InstallLayout, mut status: Status) -> Status {
+    let installed = fs::read_to_string(layout.version_file())
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let current = env!("CARGO_PKG_VERSION");
+    if let Some(old) = installed.filter(|old| old != current) {
+        let note = format!("Переустановите службу (v{old} → v{current})");
         status.message = Some(match status.message.take() {
             Some(existing) if !existing.is_empty() => format!("{existing}. {note}"),
             _ => note,
@@ -317,6 +342,14 @@ fn remove_installed_files(layout: &InstallLayout) -> Result<(), String> {
             problems.push(format!(
                 "не удалось удалить {}: {e}",
                 layout.marker().display()
+            ));
+        }
+    }
+    if layout.version_file().exists() {
+        if let Err(e) = fs::remove_file(layout.version_file()) {
+            problems.push(format!(
+                "не удалось удалить {}: {e}",
+                layout.version_file().display()
             ));
         }
     }
@@ -442,6 +475,10 @@ pub fn install<T: Tool>(
         let _ = remove_installed_files(layout);
         return Err(format!("Не удалось записать маркер каталога службы: {e}"));
     }
+    if let Err(e) = fs::write(layout.version_file(), env!("CARGO_PKG_VERSION")) {
+        let _ = remove_installed_files(layout);
+        return Err(format!("Не удалось записать версию службы: {e}"));
+    }
 
     let service_exe = layout.service_exe().display().to_string();
     let command = format!("\"{service_exe}\" --service --root \"{}\"", root.display());
@@ -563,7 +600,8 @@ pub fn uninstall<T: Tool>(
     if state == ServiceState::Missing {
         let exe_leftover = layout.service_exe().exists();
         let marker_leftover = layout.marker().exists();
-        if !exe_leftover && !marker_leftover {
+        let version_leftover = layout.version_file().exists();
+        if !exe_leftover && !marker_leftover && !version_leftover {
             return Ok(());
         }
         let mut problems = Vec::new();
@@ -1142,6 +1180,66 @@ mod tests {
         // Без маркера каталог привязки неизвестен — не выдумываем чужой путь.
         fs::remove_file(layout.marker()).unwrap();
         assert_eq!(bound_elsewhere(&layout, &root), None);
+    }
+
+    #[test]
+    fn version_file_tracks_installed_binary_and_uninstall_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data-root");
+        fs::create_dir_all(&root).unwrap();
+        with_journal_key(&root);
+        let source = dir.path().join("ScriptDeck.exe");
+        fs::write(&source, b"exe").unwrap();
+        let layout = test_layout(dir.path());
+        assert!(!layout.version_file().exists());
+
+        let counter = Rc::new(Cell::new(0u32));
+        let counter_for_tool = counter.clone();
+        let tool = FakeTool::new(move |program, args, _| {
+            if program == "sc.exe" && args.first().map(String::as_str) == Some("query") {
+                counter_for_tool.set(counter_for_tool.get() + 1);
+                return Ok(sc_query_output(match counter_for_tool.get() {
+                    1 => "missing",
+                    _ => "running",
+                }));
+            }
+            Ok(ok_output())
+        });
+        install(&tool, &root, &source, &layout, fast_waits()).unwrap();
+        assert_eq!(
+            fs::read_to_string(layout.version_file()).unwrap(),
+            env!("CARGO_PKG_VERSION")
+        );
+
+        let current = env!("CARGO_PKG_VERSION");
+        let same = note_version_mismatch(&layout, status_with(&tool));
+        assert!(!same
+            .message
+            .unwrap_or_default()
+            .contains("Переустановите службу"));
+
+        // Обновили portable-EXE, а копия в Program Files осталась старой.
+        fs::write(layout.version_file(), "0.9.0\n").unwrap();
+        tool.set("query", "STATE : 4  RUNNING");
+        let status = note_version_mismatch(&layout, status_with(&tool));
+        assert_eq!(
+            status.message.as_deref(),
+            Some(format!("Переустановите службу (v0.9.0 → v{current})").as_str())
+        );
+
+        // Откат установки тоже не оставляет version.txt (иначе remove_dir пустого
+        // каталога не сработает).
+        assert!(remove_installed_files(&layout).is_ok());
+        assert!(!layout.version_file().exists());
+
+        // Uninstall после обычной установки тоже удаляет version.txt, даже когда
+        // SCM уже считает службу Missing.
+        fs::create_dir_all(&layout.install_dir).unwrap();
+        fs::write(layout.version_file(), current).unwrap();
+        let missing_tool = FakeTool::new(|_, _, _| Ok(sc_query_output("missing")));
+        uninstall(&missing_tool, &root, &layout, fast_waits()).unwrap();
+        assert!(!layout.version_file().exists());
+        assert!(!layout.install_dir.exists());
     }
 
     #[test]
