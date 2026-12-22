@@ -267,7 +267,9 @@ fn an_elevated_button_shows_the_uac_prompt_and_captures_output() {
     let (root, mut button) = fixture("Write-Output 'admin-run'", 60);
     button.elevated = true;
     let manager = RunManager::default();
-    let output = manager.run(&root, &button).expect("elevated run failed");
+    let output = manager
+        .run(root.path(), &button)
+        .expect("elevated run failed");
     assert!(output.stdout.contains("admin-run"), "{}", output.stdout);
     assert!(
         output
