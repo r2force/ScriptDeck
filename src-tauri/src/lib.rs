@@ -121,6 +121,7 @@ mod tests {
             confirm: false,
             cron: None,
             enabled: true,
+            elevated: false,
         };
         let summary =
             crate::failed_summary(&button, "Расписание", "Не удалось открыть рабочую папку");

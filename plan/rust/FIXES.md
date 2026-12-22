@@ -26,6 +26,15 @@
 | F-18 | `SECURITY.md` (модель угроз), `observations.md`/`recipes.md` без веток и FMTPATCH, `THIRD-PARTY-NOTICES.md` с процедурой, README, правило 5 в `AGENTS.md` | `9982f47` | — (документы; правило закреплено в `AGENTS.md`) |
 | F-19 | ротация логов 2 МиБ, уборка lock-файлов старше недели, `MessageBoxW` при отказе старта, `spawn_blocking` для чтения панели, убраны `images/`/`scripts/` и feature `tray-icon` | `07ac190`, `fbd19cb` | `scriptdeck`: `a_full_log_is_rotated_and_only_one_old_copy_is_kept`; `deck-core`: `a_stale_button_lock_is_removed_and_a_fresh_one_is_kept` |
 
+## Добавлено после первого PR (запрос пользователя)
+
+| Что | Коммит | Тест |
+|---|---|---|
+| Имя службы в статусе, логах и окне результата; подсказка команд `sc` в настройках | см. `feat(service): имя службы…` | `service_ops::the_reported_status_names_the_windows_service`, контрактный тест IPC (`ServiceStatus`) |
+| Кнопка «Запускать от имени администратора» (UAC), отказ службы от такого расписания | см. `feat(runner,ui): запуск от имени администратора` | `deck-core::an_elevated_button_cannot_be_scheduled`, `runner::elevated_parameters_wrap_the_command_with_redirection`, `Deck.test.tsx` (галочка сохраняется, расписание блокируется); ручная проверка — `windows_runner::an_elevated_button_shows_the_uac_prompt_and_captures_output` (`--ignored`) |
+| Раздел «Справка» с README из сборки | см. `feat(ui): раздел «Справка»…` | `help.test.tsx` (разбор markdown, экранирование HTML, команды службы в README) |
+| README: ручное управление службой (`sc queryex/stop/delete`, `taskkill`) и раздел про администратора | см. `docs(readme): …` | — (документ) |
+
 ## Что сознательно не сделано
 
 - **`ts-rs`/`tauri-specta` (F-16).** Генерация типов требует запуска `cargo` в

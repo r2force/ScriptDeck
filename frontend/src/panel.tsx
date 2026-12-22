@@ -5,7 +5,7 @@ import type { MutableRefObject } from 'react'
 import {
   LayoutGrid, CalendarDays, History, Settings2, BookOpen, Terminal, DatabaseBackup,
   BrushCleaning, Globe, FolderSync, Server, HardDrive, CodeXml, Square, Play, Ellipsis,
-  GripVertical, ChevronLeft, ChevronRight, Clock3,
+  GripVertical, ChevronLeft, ChevronRight, Clock3, ShieldCheck,
 } from 'lucide-react'
 import exampleButtons from './button-examples.json'
 import type { RunSummary, Shell } from './ipc'
@@ -28,9 +28,16 @@ export type Item = {
   timeout: number
   dir: string
   ask: boolean
+  /// Запуск от имени администратора: Windows спросит подтверждение (UAC).
+  elevated: boolean
 }
 
-export const initial: Item[] = exampleButtons.map((button, id) => ({ ...button, id, shell: button.shell as Shell }))
+export const initial: Item[] = exampleButtons.map((button, id) => ({
+  ...button,
+  id,
+  shell: button.shell as Shell,
+  elevated: false,
+}))
 
 export function cronSummary(item: Item) {
   if (!item.cron) return 'без расписания'
@@ -151,7 +158,7 @@ export function panelSignature(columns: number, rows: number, size: number, item
   return JSON.stringify([
     columns, rows, size,
     items.map(i => [i.nativeId ?? '', i.name, i.icon, i.color, i.shell, i.command,
-      i.dir, i.timeout, i.ask, i.cron, i.active]),
+      i.dir, i.timeout, i.ask, i.cron, i.active, i.elevated]),
   ])
 }
 
@@ -207,6 +214,12 @@ export function Pad({
         <strong>{item.name}</strong>
         <span>
           {item.shell}
+          {item.elevated && (
+            <span className="adminBadge" title="Запуск от имени администратора">
+              <ShieldCheck size={14} />
+              админ
+            </span>
+          )}
           {item.cron && item.active && <Clock3 size={14} />}
         </span>
         <i>{edit ? <GripVertical size={18} /> : <Play size={15} fill="currentColor" />}</i>

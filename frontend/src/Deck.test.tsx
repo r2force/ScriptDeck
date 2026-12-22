@@ -125,6 +125,51 @@ describe('journal from the encrypted store',()=>{
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('saves the administrator flag of a button',async()=>{
+    const put:unknown[]=[]
+    invokeMock.mockImplementation((cmd:string,args?:{deck?:unknown})=>{
+      if(cmd==='get_deck')return Promise.resolve(deckFixture)
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
+      if(cmd==='put_deck'){put.push(args?.deck);return Promise.resolve(8)}
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false,name:'ScriptDeck'})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(await screen.findByRole('button',{name:'Изменить: Бэкап'}))
+    const admin=screen.getByRole('checkbox',{name:'Запускать от имени администратора'})
+    expect(admin).not.toBeChecked()
+    expect(screen.getByRole('button',{name:'Сохранить'})).toBeEnabled()
+    await userEvent.click(admin)
+    expect(screen.getByRole('checkbox',{name:'Запускать от имени администратора'})).toBeChecked()
+    expect(await screen.findByRole('note')).toHaveTextContent(/UAC/)
+    const save=screen.getByRole('button',{name:'Сохранить'})
+    expect(save).toBeEnabled()
+    await userEvent.click(save)
+    await waitFor(()=>expect(put.length).toBeGreaterThan(0),{timeout:4000})
+    expect((put.at(-1) as {buttons:{elevated:boolean}[]}).buttons[0].elevated).toBe(true)
+  })
+
+  it('refuses to schedule an administrator button',async()=>{
+    invokeMock.mockImplementation((cmd:string)=>{
+      if(cmd==='get_deck')return Promise.resolve({...deckFixture,buttons:[{...deckFixture.buttons[0],elevated:true}]})
+      if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
+      if(cmd==='service_status')return Promise.resolve({state:'stopped',installed:true,running:false,name:'ScriptDeck'})
+      return Promise.resolve(1)
+    })
+    await mount(true)
+    await userEvent.click(await screen.findByRole('button',{name:'Изменить: Бэкап'}))
+    // В фикстуре кнопка уже включена в планировщик, поэтому достаточно
+    // ввести выражение: комбинация «администратор + расписание» запрещена.
+    expect(screen.getByRole('button',{name:'Сохранить'})).toBeEnabled()
+    await userEvent.type(screen.getByLabelText('Расписание (cron)'),'0 20 * * *')
+    expect(await screen.findByRole('alert')).toHaveTextContent(/расписание/i)
+    expect(screen.getByRole('button',{name:'Сохранить'})).toBeDisabled()
+    // Отключение от администратора снимает запрет.
+    await userEvent.click(screen.getByRole('checkbox',{name:'Запускать от имени администратора'}))
+    await waitFor(()=>
+      expect(screen.getByRole('button',{name:'Сохранить'})).toBeEnabled(),{timeout:4000})
+  })
+
   it('reorders buttons from the keyboard in edit mode',async()=>{
     const put:unknown[]=[]
     const twoButtons={...deckFixture,buttons:[...deckFixture.buttons,{...deckFixture.buttons[0],id:'33333333-3333-3333-3333-333333333333',name:'Логи'}]}

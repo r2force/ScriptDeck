@@ -26,6 +26,7 @@ fn fixture(command: &str, timeout_seconds: u32) -> (tempfile::TempDir, ScriptBut
         confirm: false,
         cron: None,
         enabled: true,
+        elevated: false,
     };
     (root, button)
 }
@@ -102,6 +103,7 @@ fn descendant_holding_the_pipe_cannot_outlive_the_run() {
         confirm: false,
         cron: None,
         enabled: true,
+        elevated: false,
     };
     let started = Instant::now();
     let result = RunManager::default().run(root.path(), &button).unwrap();
@@ -141,6 +143,7 @@ fn cmd_shell_runs_from_a_path_with_spaces() {
         confirm: false,
         cron: None,
         enabled: true,
+        elevated: false,
     };
     let result = RunManager::default().run(&root, &button).unwrap();
     assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
@@ -220,6 +223,7 @@ fn a_descendant_started_at_launch_is_still_killed_by_the_timeout() {
         confirm: false,
         cron: None,
         enabled: true,
+        elevated: false,
     };
     let started = Instant::now();
     let result = RunManager::default().run(root.path(), &button).unwrap();
@@ -254,6 +258,26 @@ fn a_failing_native_command_makes_the_run_fail() {
 }
 
 // F-10: a long output must keep its last lines, where the outcome lives.
+/// Not run in CI: an elevated run waits for the UAC prompt, which a build
+/// agent cannot answer. Run it by hand on a workstation:
+/// `cargo test -p deck-runner --test windows_runner -- --ignored elevated`
+#[test]
+#[ignore = "требует интерактивного подтверждения UAC"]
+fn an_elevated_button_shows_the_uac_prompt_and_captures_output() {
+    let (root, mut button) = fixture("Write-Output 'admin-run'", 60);
+    button.elevated = true;
+    let manager = RunManager::default();
+    let output = manager.run(&root, &button).expect("elevated run failed");
+    assert!(output.stdout.contains("admin-run"), "{}", output.stdout);
+    assert!(
+        output
+            .executed_command
+            .starts_with("(от имени администратора)"),
+        "{}",
+        output.executed_command
+    );
+}
+
 #[test]
 fn long_output_keeps_the_last_lines() {
     let (root, button) = fixture(

@@ -16,6 +16,8 @@ export type BackendButton = {
   confirm: boolean
   cron: string | null
   enabled: boolean
+  // Run through the UAC prompt under the administrator token.
+  elevated: boolean
 }
 
 export type Deck = {

@@ -338,6 +338,25 @@ fn service_entry() -> Result<(), String> {
                             flag.store(true, Ordering::SeqCst);
                             return;
                         };
+                        // A scheduled button cannot ask for elevation: the
+                        // service has no interactive token, and a UAC prompt
+                        // nobody sees would hang the run until the timeout.
+                        // The panel refuses such a combination on save, this
+                        // is the second line of defence.
+                        if button.elevated {
+                            write_service_log(&format!(
+                                "Scheduled run refused, elevated button: {} ({id})",
+                                button.name
+                            ));
+                            record_failure(
+                                &history,
+                                button,
+                                "Расписание",
+                                "Запуск от администратора невозможен по расписанию: служба не может показать запрос UAC",
+                            );
+                            flag.store(true, Ordering::SeqCst);
+                            return;
+                        }
                         write_service_log(&format!("Scheduled run: {} ({id})", button.name));
                         // The dispatcher owns the cancel flag: a STOP then
                         // also reaches a run that is still starting.
