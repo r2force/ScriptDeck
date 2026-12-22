@@ -3,15 +3,15 @@
 // keeps only state and wiring (plan/rust/REVIEW.md, F-16).
 import type { MutableRefObject } from 'react'
 import {
-  LayoutGrid, CalendarDays, History, Settings2, Terminal, DatabaseBackup, BrushCleaning,
-  Globe, FolderSync, Server, HardDrive, CodeXml, Square, Play, Ellipsis, GripVertical,
-  ChevronLeft, ChevronRight, Clock3,
+  LayoutGrid, CalendarDays, History, Settings2, BookOpen, Terminal, DatabaseBackup,
+  BrushCleaning, Globe, FolderSync, Server, HardDrive, CodeXml, Square, Play, Ellipsis,
+  GripVertical, ChevronLeft, ChevronRight, Clock3,
 } from 'lucide-react'
 import exampleButtons from './button-examples.json'
 import type { RunSummary, Shell } from './ipc'
 
-export const pages = ['Панель', 'Расписание', 'Журнал', 'Настройки']
-export const symbols = [LayoutGrid, CalendarDays, History, Settings2]
+export const pages = ['Панель', 'Расписание', 'Журнал', 'Настройки', 'Справка']
+export const symbols = [LayoutGrid, CalendarDays, History, Settings2, BookOpen]
 export const icons = [DatabaseBackup, BrushCleaning, Globe, FolderSync, Server, HardDrive, CodeXml, Terminal]
 export const colors = ['#a98aff', '#52dbbc', '#63b7ff', '#ffac61', '#ff818a', '#59d3f1', '#ee90de', '#ffcf54']
 

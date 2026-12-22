@@ -6,6 +6,7 @@ import {
 import './deck.css'
 import { open } from '@tauri-apps/plugin-dialog'
 import CronField, { CRON_TEMPLATE } from './CronField'
+import Help from './Help'
 import {
   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
   installService, uninstallService, mergeByKey, shellFromBackend, shellToBackend,
@@ -586,6 +587,8 @@ export default function Deck() {
             </div>
           </>
         )}
+
+        {page === 4 && <Help />}
 
         {page === 3 && (
           <>
