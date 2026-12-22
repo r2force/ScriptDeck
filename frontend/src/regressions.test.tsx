@@ -2,7 +2,7 @@
 // Регрессии ревью 2026-12-22. Каждый тест падает на 12abc32.
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import '@testing-library/jest-dom/vitest'
-import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
+import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const ui=userEvent.setup({delay:null})
@@ -22,6 +22,7 @@ function backend(patch:Partial<typeof button>={}){
     if(cmd==='get_deck')return Promise.resolve(structuredClone(stored))
     if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0,locked:true})
     if(cmd==='journal_status')return Promise.resolve({...lockedJournal})
+    if(cmd==='journal_reset')return Promise.resolve({...lockedJournal})
     if(cmd==='service_status')return Promise.resolve({installed:false,running:false})
     if(cmd==='preview_cron')return new Promise(()=>{})
     if(cmd==='put_deck'){stored={...structuredClone(args!.deck!),revision:stored.revision+1};return Promise.resolve(stored.revision)}
@@ -60,6 +61,25 @@ describe('подтверждения в native',()=>{
     await mount();await ui.click(await screen.findByRole('button',{name:'Изменить: Бэкап'}))
     await ui.click(screen.getByRole('button',{name:'Удалить'}));await sleep(400)
     expect(fake.get().buttons).toHaveLength(1)
+  })
+  it('отказ от подтверждения не сбрасывает журнал и пароль',async()=>{
+    const fake=backend();invokeMock.mockImplementation(fake.invoke);tauriConfirm(false)
+    await mount();await pad()
+    await ui.click(screen.getByRole('button',{name:'Настройки'}))
+    const summary=await screen.findByText('Забыли пароль?')
+    await ui.click(summary)
+    const box=summary.closest('details') as HTMLElement
+    const pw=within(box).getByLabelText('Новый пароль')
+    fireEvent.change(pw,{target:{value:'abcd1234'}})
+    fireEvent.change(within(box).getByLabelText('Повтор'),{target:{value:'abcd1234'}})
+    const submit=within(box).getByRole('button',{name:'Сбросить журнал и задать пароль'})
+    await waitFor(()=>expect(submit).toBeEnabled())
+    fireEvent.submit(submit.closest('form')!)
+    await sleep(50)
+    expect(calls('journal_reset')).toHaveLength(0)
+    confirmMock.mockResolvedValueOnce(true)
+    fireEvent.submit(submit.closest('form')!)
+    await waitFor(()=>expect(calls('journal_reset')).toHaveLength(1))
   })
 })
 

@@ -378,9 +378,9 @@ export default function Deck() {
       .catch(error => setPasswordNotice(String(error)))
   }
 
-  function forgetJournalPassword(event: FormEvent) {
+  async function forgetJournalPassword(event: FormEvent) {
     event.preventDefault()
-    if (!confirm('Сбросить пароль журнала? Все записи журнала будут удалены: старый ключ восстановить нельзя.')) {
+    if (!(await ask('Сбросить пароль журнала? Все записи журнала будут удалены: старый ключ восстановить нельзя.'))) {
       return
     }
     setPasswordNotice('')
