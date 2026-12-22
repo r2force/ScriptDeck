@@ -87,6 +87,8 @@ export default function Deck() {
   const versionRef = useRef(1)
   const revisionRef = useRef(0)
   const lastSavedRef = useRef('')
+  // Последний сохранённый снимок кнопок/сетки для «Отменить изменения».
+  const lastSavedView = useRef<{ cols: number; rows: number; buttonSize: number; items: Item[] } | null>(null)
   // Последний снимок, поставленный в очередь записи. Сравнивать надо с ним, а
   // не с подтверждённым: иначе откат значения во время записи теряется.
   const lastQueuedRef = useRef('')
@@ -120,8 +122,8 @@ export default function Deck() {
       nativeId: b.id,
       name: b.name,
       // deck.json не проверяет диапазон значка: чужое число не должно ронять UI.
-      icon: b.icon < icons.length ? b.icon : icons.length - 1,
-      color: b.color,
+      icon: b.icon < icons.length && b.icon >= 0 ? b.icon : icons.length - 1,
+      color: b.color >= 0 && b.color < colors.length ? b.color : 0,
       shell: shellFromBackend(b.shell),
       command: b.command,
       cron: b.cron || '',
@@ -134,6 +136,12 @@ export default function Deck() {
     setItems(mapped)
     lastSavedRef.current = panelSignature(deck.columns, deck.rows || 2, deck.buttonSize || 100, mapped)
     lastQueuedRef.current = lastSavedRef.current
+    lastSavedView.current = {
+      cols: deck.columns,
+      rows: deck.rows || 2,
+      buttonSize: deck.buttonSize || 100,
+      items: mapped.map(i => ({ ...i })),
+    }
     setConflict(false)
   }
 
@@ -217,6 +225,7 @@ export default function Deck() {
         .then(revision => {
           revisionRef.current = revision
           lastSavedRef.current = signature
+          lastSavedView.current = { cols, rows, buttonSize, items: items.map(i => ({ ...i })) }
           saveErrorRef.current = null
           setSaveError(null)
           setConflict(false)
@@ -415,6 +424,26 @@ export default function Deck() {
         setSaveError(null)
       })
       .catch(e => setNotice('Не удалось загрузить панель: ' + String(e)))
+  }
+
+  // «Отменить изменения» (при обычной ошибке сохранения, без чужого окна):
+  // возвращает последний сохранённый в этом окне снимок БЕЗ чтения диска и без
+  // новой записи (`lastQueuedRef` уже равен сигнатуре возвращённого снимка).
+  // Это не то же самое, что «Обновить панель» при конфликте, которая забирает
+  // актуальные правки другого окна и его ревизию с диска.
+  function discardChanges() {
+    const saved = lastSavedView.current
+    if (saved) {
+      columns(saved.cols)
+      setRows(saved.rows)
+      setButtonSize(saved.buttonSize)
+      lastQueuedRef.current = panelSignature(saved.cols, saved.rows, saved.buttonSize, saved.items)
+      setItems(saved.items.map(i => ({ ...i })))
+    }
+    saveErrorRef.current = null
+    setSaveError(null)
+    setConflict(false)
+    setNotice('')
   }
 
   // Повторная запись того же снимка: сигнатура не совпадает с сохранённой,
@@ -1107,7 +1136,7 @@ export default function Deck() {
         <div className="notice" role="status">
           <span>{notice}</span>
           {saveError && <button className="control" onClick={retrySave}>Повторить</button>}
-          {saveError && <button className="control" onClick={reloadPanel}>Отменить изменения</button>}
+          {saveError && !conflict && <button className="control" onClick={discardChanges}>Отменить изменения</button>}
           {conflict && <button className="control" onClick={reloadPanel}>Обновить панель</button>}
           <button aria-label="Закрыть уведомление" onClick={() => setNotice('')}>
             <X size={15} />
@@ -1131,11 +1160,22 @@ export default function Deck() {
                     key={i}
                     type="button"
                     aria-label={'Значок ' + (i + 1)}
-                    style={{ color: colors[i], borderColor: draft.icon === i ? colors[i] : undefined }}
+                    style={{ color: colors[draft.color] ?? colors[0], borderColor: draft.icon === i ? (colors[draft.color] ?? colors[0]) : undefined }}
                     onClick={() => setDraft({ ...draft, icon: i })}
                   >
                     <Icon size={20} />
                   </button>
+                ))}
+              </div>
+              <div className="palette" aria-label="Цвет кнопки">
+                {colors.map((c, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    aria-label={'Цвет кнопки ' + (i + 1)}
+                    style={{ backgroundColor: c, borderColor: draft.color === i ? '#ffffff' : undefined }}
+                    onClick={() => setDraft({ ...draft, color: i })}
+                  />
                 ))}
               </div>
               <div className="pair">
