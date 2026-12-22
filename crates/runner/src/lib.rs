@@ -423,7 +423,7 @@ fn run_elevated(
     info.lpFile = file.as_ptr();
     info.lpParameters = parameters.as_ptr();
     info.lpDirectory = directory.as_ptr();
-    info.nShow = SW_HIDE as i32;
+    info.nShow = SW_HIDE;
 
     let started = chrono::Local::now();
     let clock = Instant::now();
