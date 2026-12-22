@@ -89,10 +89,10 @@ describe('текстовые поля диалога',()=>{
   })
 
   it('у полей ввода в стилях задана полная ширина, а не сжатие по содержимому',async()=>{
-    const cronRule=/\.deck \.cronInput\{([^}]*)\}/.exec(deckCss)?.[1] ?? ''
-    expect(cronRule).toContain('width:100%')
-    const fieldRule=/\.deck \.cronField\{([^}]*)\}/.exec(deckCss)?.[1] ?? ''
-    expect(fieldRule).toContain('width:100%')
-    expect(fieldRule).toContain('grid-column:1/-1')
+    const cronRule=/\.deck\s*\.cronInput\s*\{([^}]*)\}/.exec(deckCss)?.[1] ?? ''
+    expect(cronRule.replace(/\s+/g,'')).toContain('width:100%')
+    const fieldRule=/\.deck\s*\.cronField\s*\{([^}]*)\}/.exec(deckCss)?.[1] ?? ''
+    expect(fieldRule.replace(/\s+/g,'')).toContain('width:100%')
+    expect(fieldRule.replace(/\s+/g,'')).toContain('grid-column:1/-1')
   })
 })

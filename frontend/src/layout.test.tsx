@@ -56,7 +56,7 @@ const deckCss=readFileSync(
 )
 const rule=(selector:string)=>
   new RegExp('(^|\\n)' + selector.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + '\\s*\\{([^}]*)\\}','m')
-const bodyOf=(css:string,selector:string)=>rule(selector).exec(css)?.[2] ?? ''
+const bodyOf=(css:string,selector:string)=>(rule(selector).exec(css)?.[2] ?? '').replace(/\s+/g,'')
 
 afterEach(()=>{
   cleanup()
