@@ -79,6 +79,10 @@ export default function Deck() {
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [repeatPassword, setRepeatPassword] = useState('')
+  // Сброс по ссылке «Забыли пароль?» хранит свои поля отдельно от формы смены:
+  // иначе ввод пароля в одну форму незримо заполнял поля в другой.
+  const [resetPassword, setResetPassword] = useState('')
+  const [resetRepeat, setResetRepeat] = useState('')
   const [passwordNotice, setPasswordNotice] = useState('')
 
   const drag = useRef(-1)
@@ -400,13 +404,13 @@ export default function Deck() {
       return
     }
     setPasswordNotice('')
-    journalReset(newPassword)
+    journalReset(resetPassword)
       .then(status => {
         applyJournalStatus(status)
         setJournal([])
         setDetails({})
-        setNewPassword('')
-        setRepeatPassword('')
+        setResetPassword('')
+        setResetRepeat('')
         setPasswordNotice('Журнал сброшен: записи удалены, задан новый пароль.')
       })
       .catch(error => setPasswordNotice(String(error)))
@@ -697,6 +701,7 @@ export default function Deck() {
   // Пароль журнала повторён верно и не пуст — иначе кнопки задания пароля
   // не активны.
   const passwordReady = newPassword.length >= 4 && newPassword === repeatPassword
+  const resetReady = resetPassword.length >= 4 && resetPassword === resetRepeat
   const newItem = !items.some(i => i.id === draft?.id)
   const ready = !nativeApp || loaded
   // Пустое поле — «без расписания»; непустое проверяет preview_cron.
@@ -954,85 +959,28 @@ export default function Deck() {
             </div>
             {nativeApp && (
               <>
-                <div className="pref journalPassword">
-                  <Lock />
-                  Шифрование журнала
-                  <span>
-                    {journalState.password
-                      ? 'Журнал защищён паролем: команда, рабочая папка и вывод каждого запуска хранятся зашифрованными.'
-                      : journalState.legacy
-                        ? 'Журнал пока зашифрован ключом из файла. Задайте пароль — старые записи останутся читаемыми.'
-                        : 'Пароль не задан, журнал не ведётся. Пароль нужен и службе: без него она не устанавливается.'}
-                  </span>
-                  {!journalState.password ? (
-                    <form className="passwordForm" onSubmit={saveJournalPassword}>
-                      <label>Новый пароль
-                        <input
-                          type="password"
-                          autoComplete="new-password"
-                          value={newPassword}
-                          onChange={e => setNewPassword(e.target.value)}
-                        />
-                      </label>
-                      <label>Повтор пароля
-                        <input
-                          type="password"
-                          autoComplete="new-password"
-                          value={repeatPassword}
-                          onChange={e => setRepeatPassword(e.target.value)}
-                        />
-                      </label>
-                      <button className="control gold" type="submit" disabled={!passwordReady}>
-                        <Lock />Задать пароль
-                      </button>
-                      <small>
-                        Пароль не хранится на диске: им выводится ключ журнала. Забытый пароль
-                        восстановить нельзя — останется только сбросить журнал.
-                      </small>
-                    </form>
-                  ) : (
-                    <>
-                      <form className="passwordForm" onSubmit={changeJournalPassword}>
-                        <label>Текущий пароль
-                          <input
-                            type="password"
-                            autoComplete="current-password"
-                            value={currentPassword}
-                            onChange={e => setCurrentPassword(e.target.value)}
-                          />
-                        </label>
-                        <label>Новый пароль
-                          <input
-                            type="password"
-                            autoComplete="new-password"
-                            value={newPassword}
-                            onChange={e => setNewPassword(e.target.value)}
-                          />
-                        </label>
-                        <label>Повтор
-                          <input
-                            type="password"
-                            autoComplete="new-password"
-                            value={repeatPassword}
-                            onChange={e => setRepeatPassword(e.target.value)}
-                          />
-                        </label>
-                        <button
-                          className="control"
-                          type="submit"
-                          disabled={!currentPassword || !passwordReady}
-                        >
-                          Сменить пароль
-                        </button>
-                      </form>
-                      <details className="passwordReset">
-                        <summary>Забыли пароль?</summary>
-                        <form className="passwordForm" onSubmit={forgetJournalPassword}>
-                          <p>
-                            Сброс создаёт новый ключ, поэтому старые записи журнала удаляются
-                            безвозвратно. Служба продолжит писать журнал: ключ для неё
-                            запечатывается заново.
-                          </p>
+                <section className="journalCard" aria-labelledby="journalEncryptionTitle">
+                  <div className="journalCardHead">
+                    <span className="journalCardIcon" aria-hidden="true"><Lock size={20} /></span>
+                    <div className="journalCardIntro">
+                      <h3 className="journalCardTitle" id="journalEncryptionTitle">Шифрование журнала</h3>
+                      <p className="journalCardText">
+                        {journalState.password
+                          ? 'Журнал защищён паролем: команда, рабочая папка и вывод каждого запуска хранятся зашифрованными.'
+                          : journalState.legacy
+                            ? 'Журнал пока зашифрован ключом из файла. Задайте пароль — старые записи останутся читаемыми.'
+                            : 'Пароль не задан, журнал не ведётся. Пароль нужен и службе: без него она не устанавливается.'}
+                      </p>
+                    </div>
+                    <span className={'journalStatePill' + (journalState.password ? ' ok' : '')}>
+                      {journalState.password ? 'Пароль задан' : 'Пароль не задан'}
+                    </span>
+                  </div>
+
+                  <div className="journalCardBody">
+                    {!journalState.password ? (
+                      <form className="journalForm" onSubmit={saveJournalPassword}>
+                        <div className="passwordPair">
                           <label>Новый пароль
                             <input
                               type="password"
@@ -1041,7 +989,7 @@ export default function Deck() {
                               onChange={e => setNewPassword(e.target.value)}
                             />
                           </label>
-                          <label>Повтор
+                          <label>Повтор пароля
                             <input
                               type="password"
                               autoComplete="new-password"
@@ -1049,15 +997,98 @@ export default function Deck() {
                               onChange={e => setRepeatPassword(e.target.value)}
                             />
                           </label>
-                          <button className="control" type="submit" disabled={!passwordReady}>
-                            Сбросить журнал и задать пароль
+                        </div>
+                        <div className="passwordActions">
+                          <button className="control gold" type="submit" disabled={!passwordReady}>
+                            <Lock />Задать пароль
                           </button>
+                        </div>
+                        <p className="passwordHint">
+                          Пароль не хранится на диске: им выводится ключ журнала. Забытый пароль
+                          восстановить нельзя — останется только сбросить журнал.
+                        </p>
+                      </form>
+                    ) : (
+                      <>
+                        <form className="journalForm" onSubmit={changeJournalPassword}>
+                          <label className="currentPasswordField">Текущий пароль
+                            <input
+                              type="password"
+                              autoComplete="current-password"
+                              value={currentPassword}
+                              onChange={e => setCurrentPassword(e.target.value)}
+                            />
+                          </label>
+                          <div className="passwordPair">
+                            <label>Новый пароль
+                              <input
+                                type="password"
+                                autoComplete="new-password"
+                                value={newPassword}
+                                onChange={e => setNewPassword(e.target.value)}
+                              />
+                            </label>
+                            <label>Повтор нового пароля
+                              <input
+                                type="password"
+                                autoComplete="new-password"
+                                value={repeatPassword}
+                                onChange={e => setRepeatPassword(e.target.value)}
+                              />
+                            </label>
+                          </div>
+                          <div className="passwordActions">
+                            <button
+                              className="control"
+                              type="submit"
+                              disabled={!currentPassword || !passwordReady}
+                            >
+                              <Lock />Сменить пароль
+                            </button>
+                          </div>
+                          <p className="passwordHint">
+                            Не меньше 4 символов; новый пароль и его повтор должны совпадать.
+                            Старые записи останутся читаемыми.
+                          </p>
                         </form>
-                      </details>
-                    </>
-                  )}
-                  {passwordNotice && <p role="status">{passwordNotice}</p>}
-                </div>
+                        <details className="passwordReset">
+                          <summary>Забыли пароль?</summary>
+                          <form className="journalForm resetPasswordForm" onSubmit={forgetJournalPassword}>
+                            <p className="passwordResetText">
+                              Сброс создаёт новый ключ, поэтому старые записи журнала удаляются
+                              безвозвратно. Служба продолжит писать журнал: ключ для неё
+                              запечатывается заново.
+                            </p>
+                            <div className="passwordPair">
+                              <label>Новый пароль
+                                <input
+                                  type="password"
+                                  autoComplete="new-password"
+                                  value={resetPassword}
+                                  onChange={e => setResetPassword(e.target.value)}
+                                />
+                              </label>
+                              <label>Повтор
+                                <input
+                                  type="password"
+                                  autoComplete="new-password"
+                                  value={resetRepeat}
+                                  onChange={e => setResetRepeat(e.target.value)}
+                                />
+                              </label>
+                            </div>
+                            <div className="passwordActions">
+                              <button className="control" type="submit" disabled={!resetReady}>
+                                Сбросить журнал и задать пароль
+                              </button>
+                            </div>
+                          </form>
+                        </details>
+                      </>
+                    )}
+                    {passwordNotice && <p className="journalPasswordNotice" role="status">{passwordNotice}</p>}
+                  </div>
+                </section>
                 <div className="pref">
                   <Server />
                   Служба планировщика
@@ -1146,60 +1177,86 @@ export default function Deck() {
 
       {draft && (
         <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) close() }}>
-          <div className="dialog" role="dialog" aria-modal="true">
-            <button className="close" aria-label="Закрыть" onClick={close}><X size={20} /></button>
-            <form onSubmit={e => { e.preventDefault(); if (draft.name.trim() && draft.command.trim()) update(draft) }}>
+          <div className="dialog buttonDialog" role="dialog" aria-modal="true">
+            <div className="dialogHeader">
               <h2>{newItem ? 'Новая кнопка' : 'Настройка кнопки'}</h2>
-              <label>
-                Название
-                <input autoFocus required maxLength={42} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} />
-              </label>
-              <div className="palette">
-                {icons.map((Icon, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    aria-label={'Значок ' + (i + 1)}
-                    style={{ color: colors[draft.color] ?? colors[0], borderColor: draft.icon === i ? (colors[draft.color] ?? colors[0]) : undefined }}
-                    onClick={() => setDraft({ ...draft, icon: i })}
-                  >
-                    <Icon size={20} />
-                  </button>
-                ))}
-              </div>
-              <div className="palette" aria-label="Цвет кнопки">
-                {colors.map((c, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    aria-label={'Цвет кнопки ' + (i + 1)}
-                    style={{ backgroundColor: c, borderColor: draft.color === i ? '#ffffff' : undefined }}
-                    onClick={() => setDraft({ ...draft, color: i })}
+              <button type="button" className="close" aria-label="Закрыть" onClick={close}><X size={20} /></button>
+            </div>
+            <form className="buttonForm" onSubmit={e => { e.preventDefault(); if (draft.name.trim() && draft.command.trim()) update(draft) }}>
+              <div className="scriptPane">
+                <label className="commandField">
+                  Команда
+                  <textarea
+                    className="commandEditor"
+                    required
+                    rows={12}
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={draft.command}
+                    onChange={e => setDraft({ ...draft, command: e.target.value })}
                   />
-                ))}
-              </div>
-              <div className="pair">
-                <label>
-                  Интерпретатор
-                  <select value={draft.shell} onChange={e => setDraft({ ...draft, shell: e.target.value as Shell })}>
-                    <option>PowerShell</option>
-                    <option>cmd</option>
-                  </select>
                 </label>
-                <label>
-                  Тайм-аут, с
-                  <input type="number" min={1} max={86400} required value={draft.timeout || ''} onChange={e => setDraft({ ...draft, timeout: +e.target.value })} />
-                </label>
+                <div className="scriptMeta">
+                  <span>{draft.shell}</span>
+                  <span>{draft.command ? draft.command.split('\n').length : 0} стр.</span>
+                </div>
               </div>
-              <label>
-                Команда
-                <textarea required rows={3} value={draft.command} onChange={e => setDraft({ ...draft, command: e.target.value })} />
-              </label>
-              <label>
-                Рабочая папка
-                <input value={draft.dir} onChange={e => setDraft({ ...draft, dir: e.target.value })} />
-                {nativeApp && <button type="button" className="control" onClick={browseDir}>Обзор…</button>}
-              </label>
+              <div className="buttonSettings">
+                <label>
+                  Название
+                  <input autoFocus required maxLength={42} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} />
+                </label>
+                <div className="paletteBlock">
+                  <div className="paletteCaption">Значок</div>
+                  <div className="palette">
+                    {icons.map((Icon, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        aria-label={'Значок ' + (i + 1)}
+                        style={{ color: colors[draft.color] ?? colors[0], borderColor: draft.icon === i ? (colors[draft.color] ?? colors[0]) : undefined }}
+                        onClick={() => setDraft({ ...draft, icon: i })}
+                      >
+                        <Icon size={20} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="paletteBlock">
+                  <div className="paletteCaption">Цвет</div>
+                  <div className="palette colorPalette" aria-label="Цвет кнопки">
+                    {colors.map((c, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        aria-label={'Цвет кнопки ' + (i + 1)}
+                        style={{ backgroundColor: c, borderColor: draft.color === i ? '#ffffff' : undefined }}
+                        onClick={() => setDraft({ ...draft, color: i })}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="pair">
+                  <label>
+                    Интерпретатор
+                    <select value={draft.shell} onChange={e => setDraft({ ...draft, shell: e.target.value as Shell })}>
+                      <option>PowerShell</option>
+                      <option>cmd</option>
+                    </select>
+                  </label>
+                  <label>
+                    Тайм-аут, с
+                    <input type="number" min={1} max={86400} required value={draft.timeout || ''} onChange={e => setDraft({ ...draft, timeout: +e.target.value })} />
+                  </label>
+                </div>
+                <div className="fieldWithButton">
+                  <label>
+                    Рабочая папка
+                    <input value={draft.dir} onChange={e => setDraft({ ...draft, dir: e.target.value })} />
+                  </label>
+                  {nativeApp && <button type="button" className="control" onClick={browseDir}>Обзор…</button>}
+                </div>
+              </div>
               <CronField
                 key={draft.id}
                 initial={draft.cron}
@@ -1213,32 +1270,38 @@ export default function Deck() {
                   active: enabled,
                 } : current))}
               />
-              <label className="ask">
-                <input type="checkbox" checked={draft.ask} onChange={e => setDraft({ ...draft, ask: e.target.checked })} />
-                Подтверждать запуск
-              </label>
-              <label className="ask">
-                <input
-                  type="checkbox"
-                  checked={draft.elevated}
-                  onChange={e => setDraft({ ...draft, elevated: e.target.checked })}
-                />
-                Запускать от имени администратора
-              </label>
-              {draft.elevated && (
-                <p className="cronHelp" role="note">
-                  Windows покажет запрос прав (UAC) при каждом запуске; если вы не администратор,
-                  потребуется ввести пароль администратора. Вывод команды собирается из временных
-                  файлов, поэтому кнопку с правами нельзя запускать по расписанию службы и её
-                  дочерние процессы не снимаются вместе с ней.
-                </p>
-              )}
-              {elevatedSchedule && (
-                <p className="cronHelp" role="alert">
-                  Кнопку «от администратора» нельзя включить в расписание службы: служба не может
-                  показать запрос UAC. Снимите галочку «Включено в планировщик» или отключите запуск
-                  от администратора.
-                </p>
+              <div className="dialogFlags">
+                <label className="ask">
+                  <input type="checkbox" checked={draft.ask} onChange={e => setDraft({ ...draft, ask: e.target.checked })} />
+                  Подтверждать запуск
+                </label>
+                <label className="ask">
+                  <input
+                    type="checkbox"
+                    checked={draft.elevated}
+                    onChange={e => setDraft({ ...draft, elevated: e.target.checked })}
+                  />
+                  Запускать от имени администратора
+                </label>
+              </div>
+              {(draft.elevated || elevatedSchedule) && (
+                <div className="dialogNotes">
+                  {draft.elevated && (
+                    <p className="cronHelp" role="note">
+                      Windows покажет запрос прав (UAC) при каждом запуске; если вы не администратор,
+                      потребуется ввести пароль администратора. Вывод команды собирается из временных
+                      файлов, поэтому кнопку с правами нельзя запускать по расписанию службы и её
+                      дочерние процессы не снимаются вместе с ней.
+                    </p>
+                  )}
+                  {elevatedSchedule && (
+                    <p className="cronHelp" role="alert">
+                      Кнопку «от администратора» нельзя включить в расписание службы: служба не может
+                      показать запрос UAC. Снимите галочку «Включено в планировщик» или отключите запуск
+                      от администратора.
+                    </p>
+                  )}
+                </div>
               )}
               <div className="actions">
                 {!newItem && (
