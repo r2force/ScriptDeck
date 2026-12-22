@@ -10,9 +10,9 @@
 //! random 96-bit nonce; the record id is used as associated data, so a row
 //! cannot be swapped with another one. The data key itself is stored in a
 //! keyring file that is *wrapped with a key derived from the user's password*
-//! (Argon2id, 19 MiB, two passes). Without the password the keyring is a
-//! handful of random bytes and the journal cannot be read — including a copy
-//! of the folder taken to another machine.
+//! (PBKDF2-HMAC-SHA256, 600 000 iterations, random salt; see [`kdf`]). Without
+//! the password the keyring is a handful of random bytes and the journal
+//! cannot be read — including a copy of the folder taken to another machine.
 //!
 //! **What this does not protect against.** While the application is unlocked
 //! the data key lives in its memory. The scheduler service cannot type the
@@ -27,11 +27,12 @@
 //! [`KeyRing::set_password`] wraps the *same* key, so old records stay
 //! readable. Rows written before details were stored simply carry none.
 
+pub mod kdf;
+
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use argon2::{Algorithm, Argon2, Params, Version};
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use rusqlite::{params, Connection};
@@ -65,11 +66,13 @@ const KEYRING_VERSION: u32 = 1;
 /// Associated data of the wrapped data key: a wrapped key cannot be replayed
 /// as a record payload or as another keyring.
 const KEY_AAD: &[u8] = b"scriptdeck-journal-key-v1";
-/// Argon2id parameters. 19 MiB and two passes is the OWASP baseline; the
-/// numbers travel with the keyring so an older file keeps its own parameters.
-const KDF_MEMORY_KIB: u32 = 19 * 1024;
-const KDF_ITERATIONS: u32 = 2;
-const KDF_PARALLELISM: u32 = 1;
+/// Cost of the password derivation. 600 000 iterations is the OWASP baseline
+/// for PBKDF2-HMAC-SHA256; the number travels with each keyring, so raising it
+/// later keeps old journals readable. `for_tests` lowers it for unit tests —
+/// never in shipped code.
+pub const KDF_ITERATIONS: u32 = 600_000;
+/// Iteration count used by tests, where a second per key is pointless.
+const KDF_ITERATIONS_FOR_TESTS: u32 = 1_000;
 
 /// One finished run as the journal lists it. This is the single summary shape
 /// shared by the UI process and the scheduler service, so both sources appear
@@ -257,9 +260,7 @@ impl Drop for JournalKey {
 struct KdfHeader {
     algorithm: String,
     salt: String,
-    memory_kib: u32,
     iterations: u32,
-    parallelism: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -273,12 +274,25 @@ struct KeyRingFile {
 /// The keyring file of the journal: the data key wrapped with the password.
 pub struct KeyRing {
     path: PathBuf,
+    iterations: u32,
 }
 
 impl KeyRing {
     pub fn at(path: &Path) -> Self {
         Self {
             path: path.to_path_buf(),
+            iterations: KDF_ITERATIONS,
+        }
+    }
+
+    /// The same keyring with a cheap cost. Only for tests: a journal created
+    /// through it is protected by a weak derivation, and the cost is recorded
+    /// in the file, not in the application.
+    #[doc(hidden)]
+    pub fn for_tests(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            iterations: KDF_ITERATIONS_FOR_TESTS,
         }
     }
 
@@ -399,11 +413,9 @@ impl KeyRing {
         let mut salt = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut salt);
         let kdf = KdfHeader {
-            algorithm: "argon2id".into(),
+            algorithm: "pbkdf2-hmac-sha256".into(),
             salt: to_hex(&salt),
-            memory_kib: KDF_MEMORY_KIB,
-            iterations: KDF_ITERATIONS,
-            parallelism: KDF_PARALLELISM,
+            iterations: self.iterations,
         };
         let wrapper_key = derive_key(password, &kdf)?;
         let mut nonce = [0u8; NONCE_LEN];
@@ -687,7 +699,7 @@ fn cipher(key: &JournalKey) -> Aes256Gcm {
 }
 
 fn derive_key(password: &str, kdf: &KdfHeader) -> Result<[u8; KEY_LEN], HistoryError> {
-    if kdf.algorithm != "argon2id" {
+    if kdf.algorithm != "pbkdf2-hmac-sha256" {
         return Err(HistoryError::Key(format!(
             "Неизвестный алгоритм ключа: {}",
             kdf.algorithm
@@ -698,18 +710,13 @@ fn derive_key(password: &str, kdf: &KdfHeader) -> Result<[u8; KEY_LEN], HistoryE
     if salt.len() < 8 {
         return Err(HistoryError::Key("Соль ключа слишком короткая".into()));
     }
-    let params = Params::new(
-        kdf.memory_kib,
-        kdf.iterations,
-        kdf.parallelism,
-        Some(KEY_LEN),
-    )
-    .map_err(|e| HistoryError::Key(format!("Параметры ключа недопустимы: {e}")))?;
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    if kdf.iterations == 0 {
+        return Err(HistoryError::Key(
+            "Ключевой файл требует нулевую работу: откажитесь от него".into(),
+        ));
+    }
     let mut out = [0u8; KEY_LEN];
-    argon2
-        .hash_password_into(password.as_bytes(), &salt, &mut out)
-        .map_err(|e| HistoryError::Key(format!("Не удалось вывести ключ: {e}")))?;
+    kdf::pbkdf2_hmac_sha256(password.as_bytes(), &salt, kdf.iterations, &mut out);
     Ok(out)
 }
 
@@ -801,12 +808,13 @@ mod tests {
     }
 
     fn password() -> &'static str {
-        // Argon2id is deliberately slow; the tests pay it once per case.
+        // The derivation is deliberately slow in production; the tests use
+        // `KeyRing::for_tests`, so the phrases only need to be distinct.
         "Пароль журнала 2026"
     }
 
     fn keyring(dir: &Path) -> KeyRing {
-        KeyRing::at(&dir.join("history.key"))
+        KeyRing::for_tests(&dir.join("history.key"))
     }
 
     fn store(dir: &Path) -> HistoryStore {
@@ -976,7 +984,7 @@ mod tests {
     #[test]
     fn changing_the_password_keeps_the_data_key() {
         let dir = tempfile::tempdir().unwrap();
-        let ring = KeyRing::at(&dir.path().join("history.key"));
+        let ring = KeyRing::for_tests(&dir.path().join("history.key"));
         let first = ring.set_password("первый пароль").unwrap();
         let changed = ring
             .change_password("первый пароль", "второй пароль")
@@ -1003,7 +1011,7 @@ mod tests {
             "the data key must not be written to disk unwrapped"
         );
         let text = String::from_utf8(raw).unwrap();
-        assert!(text.contains("argon2id"));
+        assert!(text.contains("pbkdf2-hmac-sha256"));
         assert!(text.contains("salt"));
     }
 
