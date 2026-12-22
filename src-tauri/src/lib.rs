@@ -1,3 +1,4 @@
+pub mod journal;
 pub mod journal_secret;
 pub mod service_ops;
 
