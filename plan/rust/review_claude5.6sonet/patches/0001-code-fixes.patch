@@ -1,0 +1,502 @@
+diff --git a/crates/deck-core/src/lib.rs b/crates/deck-core/src/lib.rs
+index 846e88a..2e074c5 100644
+--- a/crates/deck-core/src/lib.rs
++++ b/crates/deck-core/src/lib.rs
+@@ -146,6 +146,7 @@ pub fn plain_path(path: PathBuf) -> PathBuf {
+ }
+ 
+ /// Splits a verbatim Windows path into its plain form.
++#[cfg_attr(not(windows), allow(dead_code))]
+ fn strip_verbatim(text: &str) -> Option<String> {
+     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+         return Some(format!(r"\\{rest}"));
+diff --git a/crates/history/src/lib.rs b/crates/history/src/lib.rs
+index 884fa76..e7665c2 100644
+--- a/crates/history/src/lib.rs
++++ b/crates/history/src/lib.rs
+@@ -193,8 +193,8 @@ impl HistoryStore {
+         }
+         let conn = Connection::open(&self.db_path).map_err(|e| HistoryError::Db(e.to_string()))?;
+         conn.execute_batch(
+-            "PRAGMA journal_mode=WAL; \
+-             PRAGMA busy_timeout=5000; \
++            "PRAGMA busy_timeout=5000; \
++             PRAGMA journal_mode=WAL; \
+              PRAGMA synchronous=NORMAL;",
+         )
+         .map_err(|e| HistoryError::Db(e.to_string()))?;
+diff --git a/crates/runner/src/lib.rs b/crates/runner/src/lib.rs
+index 6431363..819ddcb 100644
+--- a/crates/runner/src/lib.rs
++++ b/crates/runner/src/lib.rs
+@@ -388,7 +388,18 @@ fn write_script(path: &Path, button: &ScriptButton) -> Result<(), RunError> {
+             }
+             Shell::Cmd => file.write_all(b"@echo off\r\nchcp 65001 >nul\r\n")?,
+         }
+-        file.write_all(button.command.as_bytes())?;
++        match button.shell {
++            // cmd.exe ненадёжно разбирает пакетные файлы с одиночным LF, а
++            // textarea в WebView отдаёт именно LF.
++            Shell::Cmd => file.write_all(
++                button
++                    .command
++                    .replace("\r\n", "\n")
++                    .replace('\n', "\r\n")
++                    .as_bytes(),
++            )?,
++            Shell::Powershell => file.write_all(button.command.as_bytes())?,
++        }
+         if matches!(button.shell, Shell::Powershell) {
+             // `powershell -File` returns 0 when the script ends normally,
+             // even if the last native command failed. The epilogue turns a
+@@ -782,6 +793,32 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn cmd_script_uses_crlf_line_endings_only() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("lines.cmd");
++        let button = ScriptButton {
++            id: Uuid::new_v4(),
++            name: "Тест".into(),
++            icon: 0,
++            color: 0,
++            shell: Shell::Cmd,
++            command: "echo one\necho two\r\necho three".into(),
++            working_dir: ".".into(),
++            timeout_seconds: 30,
++            confirm: false,
++            cron: None,
++            enabled: true,
++        };
++        write_script(&path, &button).unwrap();
++        let text = fs::read_to_string(path).unwrap();
++        assert!(
++            text.ends_with("echo one\r\necho two\r\necho three"),
++            "{text:?}"
++        );
++        assert!(!text.replace("\r\n", "").contains(['\r', '\n']));
++    }
++
+     #[test]
+     fn refuses_to_overwrite_an_existing_script_file() {
+         let dir = tempfile::tempdir().unwrap();
+diff --git a/crates/scheduler/src/lib.rs b/crates/scheduler/src/lib.rs
+index 56e27ce..7e8518a 100644
+--- a/crates/scheduler/src/lib.rs
++++ b/crates/scheduler/src/lib.rs
+@@ -251,7 +251,10 @@ impl CronExpression {
+         let month = if is_wild(fields[3]) { "*" } else { fields[3] };
+         let weekday = normalize_weekdays(fields[4])?;
+ 
+-        let schedules = if day_of_month != "*" && weekday != "*" {
++        // Vixie cron: поле, начинающееся с `*` (в том числе `*/2`), не считается
++        // ограничением для правила ИЛИ, такие выражения объединяются по И.
++        let starred = |field: &str| field.starts_with(['*', '?']);
++        let schedules = if !starred(fields[2]) && !starred(fields[4]) {
+             vec![
+                 // Day of month matched, weekday unrestricted.
+                 build(minute, hour, day_of_month, month, "*")?,
+@@ -525,6 +528,16 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_stepped_star_day_is_combined_with_the_weekday_by_and() {
++        // `*/2` начинается со звезды: только нечётные числа, и только понедельники.
++        let expression = CronExpression::parse("0 0 */2 * 1").unwrap();
++        for date in expression.upcoming(at(2026, 1, 1, 0, 0), 8) {
++            assert_eq!(date.weekday(), chrono::Weekday::Mon, "{date}");
++            assert_eq!(date.day() % 2, 1, "{date}");
++        }
++    }
++
+     #[test]
+     fn errors_never_echo_the_internal_expression() {
+         let error = CronExpression::parse("0 0 * * 5-1")
+diff --git a/frontend/src/CronField.tsx b/frontend/src/CronField.tsx
+index f2782b7..c3a57e4 100644
+--- a/frontend/src/CronField.tsx
++++ b/frontend/src/CronField.tsx
+@@ -43,6 +43,8 @@ export default function CronField({initial,enabled,onChange,onToggle,onValidity}
+     } else if(!nativeApp){
+       report({ok:true,message:'Пять полей. Полная проверка и ближайший запуск — в приложении.'})
+     } else {
++      // Пока Rust не ответил, выражение не подтверждено: сохранять нельзя.
++      onValidity?.(false)
+       timer=window.setTimeout(()=>{
+         previewCron(trimmed,1).then(
+           dates=>{
+diff --git a/frontend/src/Deck.tsx b/frontend/src/Deck.tsx
+index 79e29fc..54a0172 100644
+--- a/frontend/src/Deck.tsx
++++ b/frontend/src/Deck.tsx
+@@ -4,7 +4,7 @@ import {
+   Trash2, Pause, Menu, Monitor, RotateCcw, TriangleAlert, Terminal, Server,
+ } from 'lucide-react'
+ import './deck.css'
+-import { open } from '@tauri-apps/plugin-dialog'
++import { open, confirm as nativeConfirm } from '@tauri-apps/plugin-dialog'
+ import CronField, { CRON_TEMPLATE } from './CronField'
+ import {
+   getDeck, putDeck, getRuns, runButton, cancelButton, previewCron, serviceStatus,
+@@ -28,8 +28,12 @@ export default function Deck() {
+   const [page, go] = useState(0)
+   const [menu, toggle] = useState(false)
+   const [edit, setEdit] = useState(false)
++  // В native до успешной загрузки панель пуста: кнопки-примеры на месте
++  // нечитаемой панели выглядят как настоящие, а правки в них не сохраняются.
+   const [items, setItems] = useState<Item[]>(() =>
+-    demoMode ? (JSON.parse(localStorage.getItem('demo-items') || 'null') ?? initial) : initial)
++    demoMode
++      ? (JSON.parse(localStorage.getItem('demo-items') || 'null') ?? initial)
++      : nativeApp ? [] : initial)
+   const [journal, setJournal] = useState<Log[]>(demoMode ? demoJournal : [])
+   // Сколько записей журнала не удалось расшифровать (потерян ключ, порча).
+   const [skippedRuns, setSkippedRuns] = useState(0)
+@@ -60,6 +64,12 @@ export default function Deck() {
+   const versionRef = useRef(1)
+   const revisionRef = useRef(0)
+   const lastSavedRef = useRef('')
++  // Последний снимок, поставленный в очередь записи. Сравнивать надо с ним, а
++  // не с подтверждённым: иначе откат значения во время записи теряется.
++  const lastQueuedRef = useRef('')
++  // Немедленно отправляет отложенную (debounce) запись.
++  const flushSave = useRef<() => void>(() => {})
++  const asking = useRef(false)
+   // Записи панели сериализуются: вторая не может уйти с ревизией, которую
+   // первая ещё не подтвердила. pendingSave — последняя запись, которую видит
+   // пользователь; saveTail — цепочка, которая не рвётся из-за одной ошибки.
+@@ -86,7 +96,8 @@ export default function Deck() {
+       id: index + 1,
+       nativeId: b.id,
+       name: b.name,
+-      icon: b.icon,
++      // deck.json не проверяет диапазон значка: чужое число не должно ронять UI.
++      icon: b.icon < icons.length ? b.icon : icons.length - 1,
+       color: b.color,
+       shell: shellFromBackend(b.shell),
+       command: b.command,
+@@ -98,6 +109,7 @@ export default function Deck() {
+     }))
+     setItems(mapped)
+     lastSavedRef.current = panelSignature(deck.columns, deck.rows || 2, deck.buttonSize || 100, mapped)
++    lastQueuedRef.current = lastSavedRef.current
+     setConflict(false)
+   }
+ 
+@@ -137,8 +149,20 @@ export default function Deck() {
+       return
+     }
+     const signature = panelSignature(cols, rows, buttonSize, items)
+-    if (signature === lastSavedRef.current) return
+-    const timer = window.setTimeout(() => {
++    if (signature === lastQueuedRef.current) {
++      // Пользователь вернулся к сохранённому состоянию после отказа записи.
++      if (signature === lastSavedRef.current && saveErrorRef.current) {
++        saveErrorRef.current = null
++        setSaveError(null)
++      }
++      return
++    }
++    let started = false
++    const write = () => {
++      if (started) return
++      started = true
++      window.clearTimeout(timer)
++      lastQueuedRef.current = signature
+       const panel = {
+         columns: cols,
+         rows,
+@@ -171,6 +195,7 @@ export default function Deck() {
+           setSaveError(null)
+           setConflict(false)
+         }, (error: unknown) => {
++          if (lastQueuedRef.current === signature) lastQueuedRef.current = lastSavedRef.current
+           const message = String(error)
+           saveErrorRef.current = message
+           setSaveError(message)
+@@ -180,8 +205,13 @@ export default function Deck() {
+         })
+       saveTail.current = job.catch(() => undefined)
+       pendingSave.current = job
+-    }, 250)
+-    return () => window.clearTimeout(timer)
++    }
++    const timer = window.setTimeout(write, 250)
++    flushSave.current = write
++    return () => {
++      window.clearTimeout(timer)
++      flushSave.current = () => {}
++    }
+   }, [items, cols, rows, buttonSize, loaded, retryToken])
+ 
+   // Journal + service status refresh while the window is open.
+@@ -284,11 +314,28 @@ export default function Deck() {
+     })
+   }
+ 
++  // tauri-plugin-dialog подменяет window.confirm асинхронной функцией: `!confirm()`
++  // всегда false, и действие выполнялось без ответа пользователя.
++  async function ask(message: string): Promise<boolean> {
++    if (asking.current) return false
++    asking.current = true
++    try {
++      return nativeApp
++        ? await nativeConfirm(message, { title: 'ScriptDeck', kind: 'warning' })
++        : window.confirm(message)
++    } catch (error) {
++      setNotice('Не удалось показать подтверждение: ' + String(error))
++      return false
++    } finally {
++      asking.current = false
++    }
++  }
++
+   // Runs never open a dialog: the result appears inline in the panel
+   // (user complaint 3), the journal keeps the encrypted summary.
+   async function start(item: Item) {
+     if (runningIds[item.id]) return
+-    if (item.ask && !confirm(`Запустить «${item.name}»?`)) return
++    if (item.ask && !(await ask(`Запустить «${item.name}»?`))) return
+     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+     if (!nativeApp) {
+       const activity: Log = {
+@@ -320,6 +367,7 @@ export default function Deck() {
+     }
+     // Запускается только подтверждённая версия: пока запись в пути, ждём её,
+     // а после отказа запуск отменяется, чтобы не исполнить прежнюю команду.
++    flushSave.current()
+     try {
+       await pendingSave.current
+     } catch {
+@@ -413,7 +461,8 @@ export default function Deck() {
+     setNotice(`Добавлено примеров: ${next.length - items.length}. Существующие кнопки не изменились.`)
+   }
+ 
+-  function update(item: Item) {
++  function update(draftItem: Item) {
++    const item = { ...draftItem, cron: draftItem.cron.trim() }
+     setItems(items.some(i => i.id === item.id) ? items.map(i => (i.id === item.id ? item : i)) : [...items, item])
+     close()
+   }
+@@ -433,6 +482,7 @@ export default function Deck() {
+ 
+   const matches = journal.filter(l => filter === 'Все' || filter === l.result)
+   const newItem = !items.some(i => i.id === draft?.id)
++  const ready = !nativeApp || loaded
+   // Пустое поле — «без расписания»; непустое проверяет preview_cron.
+   const cronReady = !draft || !draft.cron.trim() || cronOk
+   const serviceLabel = service.state
+@@ -464,7 +514,7 @@ export default function Deck() {
+           {page === 0 && (
+             <>
+               <button className="control" onClick={() => setEdit(!edit)}>{edit ? <Check /> : <SlidersHorizontal />}{edit ? 'Готово' : 'Настроить'}</button>
+-              <button className="control gold" onClick={add} disabled={items.length >= 64}><Plus />Новая кнопка</button>
++              <button className="control gold" onClick={add} disabled={!ready || items.length >= 64}><Plus />Новая кнопка</button>
+             </>
+           )}
+           {page === 2 && (
+@@ -500,7 +550,7 @@ export default function Deck() {
+                   onMove={moveItem}
+                 />
+               ))}
+-              {items.length < 64 && <button className="emptyPad" onClick={add}><Plus size={26} />Добавить кнопку</button>}
++              {ready && items.length < 64 && <button className="emptyPad" onClick={add}><Plus size={26} />Добавить кнопку</button>}
+             </div>
+ 
+             <div className="logTitle">
+@@ -626,12 +676,11 @@ export default function Deck() {
+                   ) : (
+                     <button
+                       className="control"
+-                      onClick={() => {
+-                        if (confirm('Остановить и удалить фоновую службу? Панель и scripts останутся на месте.')) {
+-                          uninstallService()
+-                            .then(() => setNotice('Открыт запрос прав администратора для удаления службы.'))
+-                            .catch(e => setNotice(String(e)))
+-                        }
++                      onClick={async () => {
++                        if (!(await ask('Остановить и удалить фоновую службу? Панель и scripts останутся на месте.'))) return
++                        uninstallService()
++                          .then(() => setNotice('Открыт запрос прав администратора для удаления службы.'))
++                          .catch(e => setNotice(String(e)))
+                       }}
+                     >
+                       Удалить службу
+@@ -651,7 +700,7 @@ export default function Deck() {
+                 ? 'Без запущенной службы cron-расписания не выполняются. Ручной запуск — от текущего пользователя.'
+                 : 'Демо-режим: команды не исполняются, настройки хранятся в браузере.'}
+             </div>
+-            <button className="control" onClick={restoreExamples}>
++            <button className="control" onClick={restoreExamples} disabled={!ready}>
+               <RotateCcw />Добавить примеры
+             </button>
+           </>
+@@ -703,7 +752,7 @@ export default function Deck() {
+                 </label>
+                 <label>
+                   Тайм-аут, с
+-                  <input type="number" min={1} required value={draft.timeout || ''} onChange={e => setDraft({ ...draft, timeout: +e.target.value })} />
++                  <input type="number" min={1} max={86400} required value={draft.timeout || ''} onChange={e => setDraft({ ...draft, timeout: +e.target.value })} />
+                 </label>
+               </div>
+               <label>
+@@ -738,11 +787,11 @@ export default function Deck() {
+                     type="button"
+                     aria-label="Удалить"
+                     className="delete"
+-                    onClick={() => {
+-                      if (confirm('Удалить кнопку?')) {
+-                        setItems(items.filter(i => i.id !== draft.id))
+-                        close()
+-                      }
++                    onClick={async () => {
++                      const id = draft.id
++                      if (!(await ask('Удалить кнопку?'))) return
++                      setItems(current => current.filter(i => i.id !== id))
++                      close()
+                     }}
+                   >
+                     <Trash2 size={19} />
+diff --git a/frontend/src/regressions.test.tsx b/frontend/src/regressions.test.tsx
+new file mode 100644
+index 0000000..a96ffed
+--- /dev/null
++++ b/frontend/src/regressions.test.tsx
+@@ -0,0 +1,111 @@
++// @vitest-environment jsdom
++// Регрессии ревью 2026-12-22. Каждый тест падает на 12abc32.
++import {afterEach,describe,expect,it,vi} from 'vitest'
++import '@testing-library/jest-dom/vitest'
++import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
++import userEvent from '@testing-library/user-event'
++
++const ui=userEvent.setup({delay:null})
++const invokeMock=vi.fn()
++const confirmMock=vi.fn()
++vi.mock('@tauri-apps/api/core',()=>({invoke:(...a:unknown[])=>invokeMock(...a)}))
++vi.mock('@tauri-apps/plugin-dialog',()=>({open:vi.fn(),confirm:(...a:unknown[])=>confirmMock(...a)}))
++
++const button={id:'11111111-1111-1111-1111-111111111111',name:'Бэкап',icon:0,color:0,shell:'powershell',
++  command:'Write-Output hi',workingDir:'.',timeoutSeconds:300,confirm:false,cron:null,enabled:true}
++type Wire={version:number;revision:number;columns:number;rows:number;buttonSize:number;buttons:(typeof button)[]}
++
++function backend(patch:Partial<typeof button>={}){
++  let stored:Wire={version:1,revision:1,columns:4,rows:2,buttonSize:100,buttons:[{...button,...patch}]}
++  const invoke=(cmd:string,args?:{deck?:Wire}):Promise<unknown>=>{
++    if(cmd==='get_deck')return Promise.resolve(structuredClone(stored))
++    if(cmd==='get_runs')return Promise.resolve({rows:[],skipped:0})
++    if(cmd==='service_status')return Promise.resolve({installed:false,running:false})
++    if(cmd==='preview_cron')return new Promise(()=>{})
++    if(cmd==='put_deck'){stored={...structuredClone(args!.deck!),revision:stored.revision+1};return Promise.resolve(stored.revision)}
++    if(cmd==='run_button')return new Promise(()=>{})
++    return Promise.resolve(null)
++  }
++  return {invoke,get:()=>stored}
++}
++
++async function mount(){
++  vi.resetModules()
++  Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{},configurable:true})
++  const {default:Deck}=await import('./Deck')
++  return render(<Deck/>)
++}
++const calls=(name:string)=>invokeMock.mock.calls.filter(c=>c[0]===name)
++const pad=async()=>(await screen.findByText('Бэкап')).closest('button') as HTMLElement
++const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms))
++// Так ведёт себя WebView с tauri-plugin-dialog: window.confirm возвращает Promise.
++const tauriConfirm=(answer:boolean)=>{
++  window.confirm=(()=>Promise.resolve(answer)) as unknown as typeof window.confirm
++  confirmMock.mockResolvedValue(answer)
++}
++
++afterEach(()=>{cleanup();localStorage.clear();invokeMock.mockReset();confirmMock.mockReset()
++  delete (window as Window & {__TAURI_INTERNALS__?:unknown}).__TAURI_INTERNALS__})
++
++describe('подтверждения в native',()=>{
++  it('отказ от подтверждения не запускает команду',async()=>{
++    const fake=backend({confirm:true});invokeMock.mockImplementation(fake.invoke);tauriConfirm(false)
++    await mount();await ui.click(await pad());await sleep(50)
++    expect(calls('run_button')).toHaveLength(0)
++  })
++  it('отказ от подтверждения не удаляет кнопку',async()=>{
++    const fake=backend();invokeMock.mockImplementation(fake.invoke);tauriConfirm(false)
++    await mount();await ui.click(await screen.findByRole('button',{name:'Изменить: Бэкап'}))
++    await ui.click(screen.getByRole('button',{name:'Удалить'}));await sleep(400)
++    expect(fake.get().buttons).toHaveLength(1)
++  })
++})
++
++describe('гонки сохранения',()=>{
++  it('возврат значения во время записи доходит до диска',async()=>{
++    const fake=backend();let release:()=>void=()=>{};let held=false
++    invokeMock.mockImplementation((cmd:string,args?:{deck?:Wire})=>{
++      if(cmd==='put_deck'&&!held){held=true;return new Promise(res=>{release=()=>res(fake.invoke(cmd,args))})}
++      return fake.invoke(cmd,args)
++    })
++    await mount();await pad()
++    await ui.click(screen.getByRole('button',{name:'Настроить'}))
++    fireEvent.change(screen.getByLabelText('Столбцов'),{target:{value:'5'}})
++    await waitFor(()=>expect(calls('put_deck')).toHaveLength(1))
++    fireEvent.change(screen.getByLabelText('Столбцов'),{target:{value:'4'}})
++    await sleep(400);release();await sleep(400)
++    expect(fake.get().columns).toBe(4)
++  })
++  it('запуск сразу после правки исполняет новую команду',async()=>{
++    const fake=backend();invokeMock.mockImplementation(fake.invoke)
++    await mount();await pad()
++    await ui.click(screen.getByRole('button',{name:'Изменить: Бэкап'}))
++    fireEvent.change(screen.getByLabelText('Команда'),{target:{value:'Write-Output new'}})
++    fireEvent.click(screen.getByRole('button',{name:'Сохранить'}))
++    fireEvent.click(await pad())
++    await waitFor(()=>expect(calls('run_button')).toHaveLength(1))
++    expect(fake.get().buttons[0].command).toBe('Write-Output new')
++    expect((calls('run_button')[0][1] as {expectedRevision:number}).expectedRevision).toBe(2)
++  })
++})
++
++describe('отказы и проверка ввода',()=>{
++  it('при ошибке загрузки не показывает кнопки-примеры',async()=>{
++    invokeMock.mockImplementation((cmd:string)=>cmd==='get_deck'?Promise.reject('Файл панели повреждён')
++      :Promise.resolve({installed:false,running:false}))
++    await mount();await screen.findByText(/Не удалось загрузить панель/)
++    expect(screen.queryByText('Очистка Temp')).not.toBeInTheDocument()
++    expect(screen.getByRole('button',{name:/Новая кнопка/})).toBeDisabled()
++  })
++  it('пока Rust не проверил cron, сохранить нельзя',async()=>{
++    const fake=backend();invokeMock.mockImplementation(fake.invoke)
++    await mount();await ui.click(await screen.findByRole('button',{name:'Изменить: Бэкап'}))
++    fireEvent.change(screen.getByLabelText(/Расписание \(cron\)/),{target:{value:'0 99 * * *'}})
++    expect(screen.getByRole('button',{name:'Сохранить'})).toBeDisabled()
++  })
++  it('неизвестный номер значка не роняет панель',async()=>{
++    const fake=backend({icon:200});invokeMock.mockImplementation(fake.invoke)
++    await mount()
++    expect(await screen.findByText('Бэкап')).toBeInTheDocument()
++  })
++})
+diff --git a/src-tauri/capabilities/default.json b/src-tauri/capabilities/default.json
+index f2bdc01..e148973 100644
+--- a/src-tauri/capabilities/default.json
++++ b/src-tauri/capabilities/default.json
+@@ -1 +1 @@
+-{"$schema":"../gen/schemas/desktop-schema.json","identifier":"default","description":"Minimal local frontend capabilities","windows":["main"],"permissions":["core:default","dialog:allow-open"]}
++{"$schema":"../gen/schemas/desktop-schema.json","identifier":"default","description":"Minimal local frontend capabilities","windows":["main"],"permissions":["core:default","dialog:allow-open","dialog:allow-message"]}
+diff --git a/src-tauri/src/windows_service.rs b/src-tauri/src/windows_service.rs
+index 4aee5f1..a1942da 100644
+--- a/src-tauri/src/windows_service.rs
++++ b/src-tauri/src/windows_service.rs
+@@ -287,7 +287,10 @@ fn service_entry() -> Result<(), String> {
+     while !stopping.load(Ordering::SeqCst) {
+         let stamp = file_stamp(&deck_path);
+         let current = match &cached {
+-            Some((known, result)) if *known == stamp => result.clone(),
++            // Ошибка чтения может быть временной (антивирус, чужая блокировка):
++            // из кэша берётся только успешный разбор, иначе расписание встаёт
++            // до следующего изменения файла.
++            Some((known, result)) if *known == stamp && result.is_ok() => result.clone(),
+             _ => {
+                 let result = load_deck(&deck_path);
+                 cached = Some((stamp, result.clone()));
