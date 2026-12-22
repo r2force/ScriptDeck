@@ -92,6 +92,19 @@ pub struct RunManager {
     active: Mutex<HashMap<Uuid, ActiveRun>>,
 }
 
+/// Снимает запись «выполняется» при выходе из `run_with_cancel` — включая
+/// раскрутку стека при панике, где обычный `active.remove` после `run_inner`
+/// не выполнялся бы, и кнопка оставалась бы занятой навсегда.
+struct ActiveGuard<'a>(&'a RunManager, Uuid);
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.0.active.lock() {
+            active.remove(&self.1);
+        }
+    }
+}
+
 impl RunManager {
     pub fn cancel(&self, id: Uuid) -> bool {
         self.active
@@ -140,11 +153,8 @@ impl RunManager {
                 },
             );
         }
-        let result = self.run_inner(root, button, cancel, run_id);
-        if let Ok(mut active) = self.active.lock() {
-            active.remove(&button.id);
-        }
-        result
+        let _guard = ActiveGuard(self, button.id);
+        self.run_inner(root, button, cancel, run_id)
     }
 
     fn run_inner(
@@ -908,6 +918,38 @@ mod tests {
     fn rejects_missing_working_directory() {
         let dir = tempfile::tempdir().unwrap();
         assert!(resolve_workdir(dir.path(), "does-not-exist").is_err());
+    }
+
+    #[test]
+    fn active_slot_is_released_on_unwind_and_only_for_its_button() {
+        let manager = RunManager::default();
+        let stuck = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        {
+            let mut active = manager.active.lock().unwrap();
+            active.insert(
+                stuck,
+                ActiveRun {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
+            );
+            active.insert(
+                other,
+                ActiveRun {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
+            );
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ActiveGuard(&manager, stuck);
+            panic!("simulated panic inside run");
+        }));
+        assert!(result.is_err());
+        assert!(
+            !manager.is_running(stuck),
+            "паника не должна оставлять кнопку занятой"
+        );
+        assert!(manager.is_running(other), "чужой запуск снимать нельзя");
     }
 
     #[test]
