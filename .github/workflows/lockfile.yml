@@ -20,6 +20,12 @@ on:
 permissions:
   contents: write
 
+# Two pushes in a row would otherwise race on the same scratch branch. Runs
+# are queued, not cancelled: the last one wins with the newest manifests.
+concurrency:
+  group: lockfile-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   lockfile:
     runs-on: ubuntu-latest
@@ -36,9 +42,15 @@ jobs:
 
       # The job log is served from external storage, which is not reachable
       # from every environment; annotations are. The diff is small (a few
-      # package blocks), so it fits.
+      # package blocks), so it fits. An up-to-date lockfile gets a notice
+      # instead of an error: a red annotation on every manifest change would
+      # teach the reader to ignore it.
       - name: Publish the lockfile diff
         run: |
+          if git diff --quiet Cargo.lock; then
+            echo "::notice title=Cargo.lock::already up to date"
+            exit 0
+          fi
           diff=$(git --no-pager diff -U0 Cargo.lock || true)
           diff="${diff//'%'/%25}"
           diff="${diff//$'\r'/%0D}"
@@ -60,4 +72,6 @@ jobs:
           git switch -c "lock/$BRANCH"
           git add Cargo.lock
           git commit -m "chore(deps): resolved Cargo.lock for $BRANCH"
-          git push origin "HEAD:refs/heads/lock/$BRANCH"
+          # The scratch branch is rewritten on every run: it carries one file
+          # for one state of the manifests, not a history worth keeping.
+          git push --force origin "HEAD:refs/heads/lock/$BRANCH"
