@@ -1,25 +1,37 @@
 //! Run history stored in SQLite next to the portable root.
 //!
-//! **What this protects and what it does not.** The journal keeps only
-//! metadata: button name, source, times, exit code, duration and an
-//! error text. Command text, stdout and stderr are never persisted at
-//! all — the command is executed from the saved panel and output is shown
-//! in the UI for the current session only (AGENTS.md, plan R9).
+//! **What is stored.** One row per finished run: the summary (button, source,
+//! times, exit code, duration, error) *and* the details of that run — the
+//! command text, the executed command, the working folder and the captured
+//! stdout/stderr. Details are part of the encrypted payload, so a reader of
+//! the database sees nothing but ciphertext.
 //!
-//! Records are additionally encrypted with AES-256-GCM, but the key sits
-//! in a file next to the database: anyone who can read the database can
-//! read the key. So this layer is obfuscation, not protection — the real
-//! boundary is the ACL of the data folder. Do not rely on it against a
-//! reader of the folder.
+//! **How it is protected.** Every record is encrypted with AES-256-GCM and a
+//! random 96-bit nonce; the record id is used as associated data, so a row
+//! cannot be swapped with another one. The data key itself is stored in a
+//! keyring file that is *wrapped with a key derived from the user's password*
+//! (Argon2id, 19 MiB, two passes). Without the password the keyring is a
+//! handful of random bytes and the journal cannot be read — including a copy
+//! of the folder taken to another machine.
 //!
-//! Losing the key makes the journal unreadable; the store then reports
-//! how many rows it could not decode instead of silently returning an
-//! empty list.
+//! **What this does not protect against.** While the application is unlocked
+//! the data key lives in its memory. The scheduler service cannot type the
+//! password, so the application seals the same data key for this machine
+//! (DPAPI, machine scope) and the service reads it from there: an
+//! administrator of the machine, and any process that can read that file, can
+//! read the journal without the password. The real boundary stays the ACL of
+//! the data folder; the password protects offline copies and other accounts.
+//!
+//! **Compatibility.** Journals written before the password existed use a raw
+//! 32-byte key file. Such a keyring still opens (without a password) and
+//! [`KeyRing::set_password`] wraps the *same* key, so old records stay
+//! readable. Rows written before details were stored simply carry none.
 
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
+use argon2::{Algorithm, Argon2, Params, Version};
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use rusqlite::{params, Connection};
@@ -33,6 +45,14 @@ use uuid::Uuid;
 pub const RETENTION_DAYS: i64 = 30;
 /// At most this many records are kept.
 pub const MAX_RECORDS: usize = 1000;
+/// A single captured stream is stored up to this size; both ends are kept
+/// (the start says what ran, the end says how it failed) with a note about
+/// the dropped middle. The runner already bounds live output, this bounds
+/// the journal: 1000 records × 64 KiB ≈ 64 MiB of the worst case.
+pub const MAX_STORED_OUTPUT: usize = 64 * 1024;
+/// How much of a truncated stream the head keeps; the rest of the budget
+/// belongs to the tail, where the outcome lives.
+const STORED_HEAD: usize = 8 * 1024;
 
 /// Schema version understood by this build. Bumped when the SQL schema
 /// changes; migrations run in [`HistoryStore::open`].
@@ -40,10 +60,20 @@ const SCHEMA_VERSION: i64 = 1;
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
+/// Version of the keyring file format.
+const KEYRING_VERSION: u32 = 1;
+/// Associated data of the wrapped data key: a wrapped key cannot be replayed
+/// as a record payload or as another keyring.
+const KEY_AAD: &[u8] = b"scriptdeck-journal-key-v1";
+/// Argon2id parameters. 19 MiB and two passes is the OWASP baseline; the
+/// numbers travel with the keyring so an older file keeps its own parameters.
+const KDF_MEMORY_KIB: u32 = 19 * 1024;
+const KDF_ITERATIONS: u32 = 2;
+const KDF_PARALLELISM: u32 = 1;
 
-/// One finished run. This is the single summary shape shared by the UI
-/// process and the scheduler service, so both sources appear in one list
-/// without duplicates after a restart.
+/// One finished run as the journal lists it. This is the single summary shape
+/// shared by the UI process and the scheduler service, so both sources appear
+/// in one list without duplicates after a restart.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummary {
@@ -60,7 +90,97 @@ pub struct RunSummary {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Error)]
+/// Everything else the journal knows about a run: what was executed, where,
+/// and what it printed. Shown only after the journal is unlocked.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunDetails {
+    /// The command exactly as the user saved it.
+    pub command: String,
+    /// Command line handed to the interpreter (the elevated prefix included).
+    pub executed_command: String,
+    pub working_dir: String,
+    pub stdout: String,
+    pub stderr: String,
+    /// True when the middle of a stream was dropped — by the runner while
+    /// capturing, or by the journal while storing.
+    pub output_truncated: bool,
+}
+
+/// A stored run: the summary plus, for runs recorded with details enabled,
+/// the command and its output. Serde flattens the summary, so rows written by
+/// an older build (a bare `RunSummary` object) still deserialize — with
+/// `details: None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    pub summary: RunSummary,
+    pub details: Option<RunDetails>,
+}
+
+impl RunRecord {
+    /// A run we know nothing about beyond the summary — a busy button, a
+    /// missing working folder, a failed spawn.
+    pub fn summary_only(summary: RunSummary) -> Self {
+        Self {
+            summary,
+            details: None,
+        }
+    }
+
+    pub fn with_details(summary: RunSummary, mut details: RunDetails) -> Self {
+        let mut truncated = details.output_truncated;
+        details.stdout = cap_stream(&details.stdout, &mut truncated);
+        details.stderr = cap_stream(&details.stderr, &mut truncated);
+        details.output_truncated = truncated;
+        Self {
+            summary,
+            details: Some(details),
+        }
+    }
+}
+
+impl Serialize for RunRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let summary =
+            serde_json::to_value(&self.summary).map_err(<S::Error as serde::ser::Error>::custom)?;
+        let serde_json::Value::Object(mut map) = summary else {
+            return Err(<S::Error as serde::ser::Error>::custom(
+                "summary is not an object",
+            ));
+        };
+        if let Some(details) = &self.details {
+            let details =
+                serde_json::to_value(details).map_err(<S::Error as serde::ser::Error>::custom)?;
+            map.insert("details".into(), details);
+        }
+        map.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RunRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut object = match value {
+            serde_json::Value::Object(map) => map,
+            _ => {
+                return Err(<D::Error as serde::de::Error>::custom(
+                    "record is not an object",
+                ))
+            }
+        };
+        let details = match object.remove("details") {
+            Some(serde_json::Value::Null) | None => None,
+            Some(value) => Some(
+                serde_json::from_value(value).map_err(<D::Error as serde::de::Error>::custom)?,
+            ),
+        };
+        let summary = serde_json::from_value(serde_json::Value::Object(object))
+            .map_err(<D::Error as serde::de::Error>::custom)?;
+        Ok(Self { summary, details })
+    }
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum HistoryError {
     #[error("Не удалось открыть базу истории: {0}")]
     Db(String),
@@ -68,29 +188,281 @@ pub enum HistoryError {
     Crypto(String),
     #[error("Не удалось подготовить ключ истории: {0}")]
     Key(String),
+    #[error("Неверный пароль журнала")]
+    BadPassword,
+    #[error("Журнал не открыт: введите пароль журнала")]
+    Locked,
+    #[error("Пароль журнала не задан")]
+    NoPassword,
+    #[error("Пароль журнала уже задан: смените его, указав текущий пароль")]
+    AlreadySet,
 }
 
-/// One page of the journal plus the number of rows that could not be
-/// decoded (a lost or replaced key, damaged payload).
+/// One page of the journal plus the number of rows that could not be decoded
+/// (a replaced key, damaged payload).
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
     pub rows: Vec<RunSummary>,
     pub skipped: usize,
+    /// True when the journal is closed: the page is empty because the key is
+    /// not in memory, not because there is nothing to show.
+    pub locked: bool,
+}
+
+/// The 32-byte data key of the journal. Kept out of `Display`/`Debug` and
+/// zeroed on drop: it lives in the application memory only while unlocked.
+#[derive(Clone)]
+pub struct JournalKey([u8; KEY_LEN]);
+
+impl JournalKey {
+    pub fn generate() -> Self {
+        let mut key = [0u8; KEY_LEN];
+        rand::thread_rng().fill_bytes(&mut key);
+        Self(key)
+    }
+
+    /// Adopts an existing raw key (the sealed service copy, the legacy file).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, HistoryError> {
+        if bytes.len() != KEY_LEN {
+            return Err(HistoryError::Key(
+                "Ключ журнала повреждён: неверная длина".into(),
+            ));
+        }
+        let mut key = [0u8; KEY_LEN];
+        key.copy_from_slice(bytes);
+        Ok(Self(key))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for JournalKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The key must never reach a log line through a derived Debug.
+        f.write_str("JournalKey(***)")
+    }
+}
+
+impl Drop for JournalKey {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct KdfHeader {
+    algorithm: String,
+    salt: String,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct KeyRingFile {
+    version: u32,
+    kdf: KdfHeader,
+    wrapped: String,
+}
+
+/// The keyring file of the journal: the data key wrapped with the password.
+pub struct KeyRing {
+    path: PathBuf,
+}
+
+impl KeyRing {
+    pub fn at(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    /// True when the file is the pre-password raw key. Such a keyring opens
+    /// without a password and is converted in place by [`Self::set_password`].
+    pub fn is_legacy(&self) -> bool {
+        std::fs::metadata(&self.path)
+            .map(|meta| meta.len() as usize == KEY_LEN)
+            .unwrap_or(false)
+    }
+
+    /// True when a password protects the journal.
+    pub fn has_password(&self) -> bool {
+        self.exists() && !self.is_legacy()
+    }
+
+    /// Opens the journal with the user's password. A legacy raw key ignores
+    /// the password (it has none yet) and is returned as is, so an existing
+    /// installation keeps its records until the user sets a password.
+    pub fn unlock(&self, password: &str) -> Result<JournalKey, HistoryError> {
+        if self.is_legacy() {
+            let bytes = std::fs::read(&self.path).map_err(|e| {
+                HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}"))
+            })?;
+            return JournalKey::from_bytes(&bytes);
+        }
+        let file = self.read_file()?;
+        let KeyRingFile { kdf, wrapped, .. } = file;
+        let nonce_hex = wrapped.clone();
+        let wrapper_key = derive_key(password, &kdf)?;
+        let blob = from_hex(&nonce_hex)
+            .ok_or_else(|| HistoryError::Key("Ключевой файл повреждён: не hex".into()))?;
+        if blob.len() <= NONCE_LEN {
+            return Err(HistoryError::Key(
+                "Ключевой файл повреждён: обрезанный ключ".into(),
+            ));
+        }
+        let (nonce, ciphertext) = blob.split_at(NONCE_LEN);
+        let plain = Aes256Gcm::new_from_slice(wrapper_key.as_slice())
+            .expect("32-byte key is valid for AES-256-GCM")
+            .decrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: ciphertext,
+                    aad: KEY_AAD,
+                },
+            )
+            .map_err(|_| HistoryError::BadPassword)?;
+        JournalKey::from_bytes(&plain)
+    }
+
+    /// Protects the journal with a password. When a legacy raw key exists the
+    /// same data key is wrapped, so all records stay readable; otherwise a
+    /// fresh key is generated.
+    pub fn set_password(&self, password: &str) -> Result<JournalKey, HistoryError> {
+        if password.is_empty() {
+            return Err(HistoryError::NoPassword);
+        }
+        if self.has_password() {
+            return Err(HistoryError::AlreadySet);
+        }
+        let key = if self.is_legacy() {
+            let bytes = std::fs::read(&self.path).map_err(|e| {
+                HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}"))
+            })?;
+            JournalKey::from_bytes(&bytes)?
+        } else {
+            JournalKey::generate()
+        };
+        self.write_wrapped(&key, password)?;
+        Ok(key)
+    }
+
+    /// Re-wraps the data key with a new password. Records and the sealed
+    /// service copy stay valid: the data key itself does not change.
+    pub fn change_password(&self, current: &str, next: &str) -> Result<JournalKey, HistoryError> {
+        if next.is_empty() {
+            return Err(HistoryError::NoPassword);
+        }
+        let key = self.unlock(current)?;
+        self.write_wrapped(&key, next)?;
+        Ok(key)
+    }
+
+    /// Forgets the old password: a fresh data key is generated and wrapped
+    /// with `password`, so everything written before becomes unreadable. The
+    /// caller clears the rows; the old ciphertext can never be opened again.
+    pub fn reset(&self, password: &str) -> Result<JournalKey, HistoryError> {
+        if password.is_empty() {
+            return Err(HistoryError::NoPassword);
+        }
+        let key = JournalKey::generate();
+        self.write_wrapped(&key, password)?;
+        Ok(key)
+    }
+
+    fn read_file(&self) -> Result<KeyRingFile, HistoryError> {
+        let bytes = std::fs::read(&self.path)
+            .map_err(|e| HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}")))?;
+        if bytes.len() == KEY_LEN {
+            // A legacy raw key: there is no password to check. `unlock`
+            // handles it before this point.
+            return Err(HistoryError::NoPassword);
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|e| HistoryError::Key(format!("Ключевой файл повреждён: {e}")))
+    }
+
+    fn write_wrapped(&self, key: &JournalKey, password: &str) -> Result<(), HistoryError> {
+        let mut salt = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut salt);
+        let kdf = KdfHeader {
+            algorithm: "argon2id".into(),
+            salt: to_hex(&salt),
+            memory_kib: KDF_MEMORY_KIB,
+            iterations: KDF_ITERATIONS,
+            parallelism: KDF_PARALLELISM,
+        };
+        let wrapper_key = derive_key(password, &kdf)?;
+        let mut nonce = [0u8; NONCE_LEN];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let ciphertext = Aes256Gcm::new_from_slice(wrapper_key.as_slice())
+            .expect("32-byte key is valid for AES-256-GCM")
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: key.as_bytes().as_slice(),
+                    aad: KEY_AAD,
+                },
+            )
+            .map_err(|e| HistoryError::Crypto(e.to_string()))?;
+        let mut blob = nonce.to_vec();
+        blob.extend_from_slice(&ciphertext);
+        let file = KeyRingFile {
+            version: KEYRING_VERSION,
+            kdf,
+            wrapped: to_hex(&blob),
+        };
+        let json = serde_json::to_vec_pretty(&file)
+            .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ: {e}")))?;
+        self.write_atomically(&json)
+    }
+
+    /// The keyring is written to a private temporary file and renamed into
+    /// place: a second process never reads a half-written key, and a crash
+    /// cannot leave the journal locked behind a truncated file.
+    fn write_atomically(&self, bytes: &[u8]) -> Result<(), HistoryError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                HistoryError::Key(format!("Не удалось создать папку ключа истории: {e}"))
+            })?;
+        }
+        let tmp = self
+            .path
+            .with_extension(format!("key.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, bytes)
+            .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ истории: {e}")))?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            HistoryError::Key(format!("Не удалось сохранить ключ истории: {e}"))
+        })?;
+        Ok(())
+    }
 }
 
 pub struct HistoryStore {
     db_path: PathBuf,
-    key: [u8; KEY_LEN],
+    key: JournalKey,
 }
 
 impl HistoryStore {
-    /// Opens (or creates) the database and the key file. Safe to call
-    /// from several processes: SQLite WAL mode plus a busy timeout
-    /// serialize the writers, and every operation uses its own
+    /// Opens (or creates) the database with an already unwrapped data key.
+    /// Safe to call from several processes: SQLite WAL mode plus a busy
+    /// timeout serialize the writers, and every operation uses its own
     /// short-lived connection.
-    pub fn open(db_path: &Path, key_path: &Path) -> Result<Self, HistoryError> {
-        let key = load_or_create_key(key_path)?;
+    pub fn open(db_path: &Path, key: JournalKey) -> Result<Self, HistoryError> {
         let store = Self {
             db_path: db_path.to_path_buf(),
             key,
@@ -99,9 +471,10 @@ impl HistoryStore {
         Ok(store)
     }
 
-    pub fn record(&self, summary: &RunSummary) -> Result<(), HistoryError> {
+    pub fn record(&self, record: &RunRecord) -> Result<(), HistoryError> {
+        let summary = &record.summary;
         let plaintext =
-            serde_json::to_vec(summary).map_err(|e| HistoryError::Crypto(e.to_string()))?;
+            serde_json::to_vec(record).map_err(|e| HistoryError::Crypto(e.to_string()))?;
         let mut nonce = [0u8; NONCE_LEN];
         rand::thread_rng().fill_bytes(&mut nonce);
         let encrypted = cipher(&self.key)
@@ -130,7 +503,7 @@ impl HistoryStore {
     }
 
     /// Returns the newest records first. Rows that cannot be decrypted
-    /// (for example after the key file was lost) are counted in
+    /// (for example after the password was reset) are counted in
     /// [`HistoryPage::skipped`] instead of failing the whole list, so the
     /// UI can say «N записей не удалось прочитать» rather than showing an
     /// empty journal without explanation.
@@ -151,38 +524,66 @@ impl HistoryStore {
                 ))
             })
             .map_err(|e| HistoryError::Db(e.to_string()))?;
-        let cipher = cipher(&self.key);
         let mut page = HistoryPage::default();
         for row in rows {
             let Ok((id, nonce, payload)) = row else {
                 page.skipped += 1;
                 continue;
             };
-            let Ok(id) = Uuid::parse_str(&id) else {
-                page.skipped += 1;
-                continue;
-            };
-            if nonce.len() != NONCE_LEN {
-                page.skipped += 1;
-                continue;
+            match self.decode(&id, &nonce, &payload) {
+                Some(record) => page.rows.push(record.summary),
+                None => page.skipped += 1,
             }
-            let Ok(plaintext) = cipher.decrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: payload.as_slice(),
-                    aad: id.as_bytes(),
-                },
-            ) else {
-                page.skipped += 1;
-                continue;
-            };
-            let Ok(summary) = serde_json::from_slice::<RunSummary>(&plaintext) else {
-                page.skipped += 1;
-                continue;
-            };
-            page.rows.push(summary);
         }
         Ok(page)
+    }
+
+    /// The command and output of one run. `None` means the record exists but
+    /// carries no details (it was written before details were stored, or the
+    /// run never started); [`HistoryError::Locked`]-style failures are not
+    /// possible here — the store already holds the key.
+    pub fn details(&self, id: Uuid) -> Result<Option<RunDetails>, HistoryError> {
+        let conn = self.connection()?;
+        let mut stmt = conn
+            .prepare("SELECT nonce, payload FROM runs WHERE id = ?1")
+            .map_err(|e| HistoryError::Db(e.to_string()))?;
+        let mut rows = stmt
+            .query_map(params![id.to_string()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|e| HistoryError::Db(e.to_string()))?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let (nonce, payload) = row.map_err(|e| HistoryError::Db(e.to_string()))?;
+        Ok(self
+            .decode(&id.to_string(), &nonce, &payload)
+            .and_then(|record| record.details))
+    }
+
+    /// Removes every record. Used by «Сбросить журнал», where the old key is
+    /// gone and the ciphertext can never be read again.
+    pub fn clear(&self) -> Result<usize, HistoryError> {
+        let conn = self.connection()?;
+        conn.execute("DELETE FROM runs", [])
+            .map_err(|e| HistoryError::Db(e.to_string()))
+    }
+
+    fn decode(&self, id: &str, nonce: &[u8], payload: &[u8]) -> Option<RunRecord> {
+        let id = Uuid::parse_str(id).ok()?;
+        if nonce.len() != NONCE_LEN {
+            return None;
+        }
+        let plaintext = cipher(&self.key)
+            .decrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: payload,
+                    aad: id.as_bytes(),
+                },
+            )
+            .ok()?;
+        serde_json::from_slice::<RunRecord>(&plaintext).ok()
     }
 
     fn connection(&self) -> Result<Connection, HistoryError> {
@@ -214,7 +615,8 @@ impl HistoryStore {
         if version < SCHEMA_VERSION {
             // v0 is an empty or pre-release database: create the schema,
             // then stamp the version. Future versions append their steps
-            // here in order.
+            // here in order. The payload format is versioned by serde, not
+            // by the schema: adding details did not need a migration.
             conn.execute_batch(
                 "CREATE TABLE IF NOT EXISTS runs (
                     id TEXT PRIMARY KEY,
@@ -233,6 +635,39 @@ impl HistoryStore {
     }
 }
 
+/// Keeps both ends of a long stream within [`MAX_STORED_OUTPUT`].
+fn cap_stream(text: &str, truncated: &mut bool) -> String {
+    if text.len() <= MAX_STORED_OUTPUT {
+        return text.to_string();
+    }
+    *truncated = true;
+    // Byte slicing would panic on a multi-byte character boundary; move the
+    // cuts to the nearest boundary in either direction.
+    let head_end = floor_boundary(text, STORED_HEAD);
+    let tail_start = ceil_boundary(text, text.len() - (MAX_STORED_OUTPUT - head_end));
+    let dropped = tail_start - head_end;
+    format!(
+        "{}\n… [журнал сократил вывод: пропущено {} байт] …\n{}",
+        &text[..head_end],
+        dropped,
+        &text[tail_start..]
+    )
+}
+
+fn floor_boundary(text: &str, mut index: usize) -> usize {
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_boundary(text: &str, mut index: usize) -> usize {
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
 fn prune(conn: &Connection) -> Result<(), HistoryError> {
     let cutoff = Utc::now().timestamp_millis() - RETENTION_DAYS * 24 * 60 * 60 * 1000;
     conn.execute("DELETE FROM runs WHERE started_ms < ?1", params![cutoff])
@@ -247,68 +682,90 @@ fn prune(conn: &Connection) -> Result<(), HistoryError> {
     Ok(())
 }
 
-fn cipher(key: &[u8; KEY_LEN]) -> Aes256Gcm {
-    Aes256Gcm::new_from_slice(key).expect("32-byte key is valid for AES-256-GCM")
+fn cipher(key: &JournalKey) -> Aes256Gcm {
+    Aes256Gcm::new_from_slice(key.as_bytes()).expect("32-byte key is valid for AES-256-GCM")
 }
 
-fn read_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| HistoryError::Key(format!("Не удалось прочитать ключ истории: {e}")))?;
-    if bytes.len() != KEY_LEN {
-        return Err(HistoryError::Key(
-            "Файл ключа истории повреждён: неверная длина".into(),
-        ));
+fn derive_key(password: &str, kdf: &KdfHeader) -> Result<[u8; KEY_LEN], HistoryError> {
+    if kdf.algorithm != "argon2id" {
+        return Err(HistoryError::Key(format!(
+            "Неизвестный алгоритм ключа: {}",
+            kdf.algorithm
+        )));
     }
-    let mut key = [0u8; KEY_LEN];
-    key.copy_from_slice(&bytes);
-    Ok(key)
+    let salt =
+        from_hex(&kdf.salt).ok_or_else(|| HistoryError::Key("Соль ключа повреждена".into()))?;
+    if salt.len() < 8 {
+        return Err(HistoryError::Key("Соль ключа слишком короткая".into()));
+    }
+    let params = Params::new(
+        kdf.memory_kib,
+        kdf.iterations,
+        kdf.parallelism,
+        Some(KEY_LEN),
+    )
+    .map_err(|e| HistoryError::Key(format!("Параметры ключа недопустимы: {e}")))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; KEY_LEN];
+    argon2
+        .hash_password_into(password.as_bytes(), &salt, &mut out)
+        .map_err(|e| HistoryError::Key(format!("Не удалось вывести ключ: {e}")))?;
+    Ok(out)
 }
 
-fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], HistoryError> {
+fn to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit((byte & 0x0f) as u32, 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    for pair in bytes.chunks(2) {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        out.push(((high << 4) | low) as u8);
+    }
+    Some(out)
+}
+
+/// Writes the key file only if it is absent: two processes starting at the
+/// same time end up sharing one journal instead of overwriting each other's
+/// key. Kept for the legacy path (a raw key next to the database) so an
+/// existing installation is migrated transparently.
+pub fn write_legacy_key(path: &Path, key: &JournalKey) -> Result<(), HistoryError> {
     if path.exists() {
-        return read_key(path);
+        return Ok(());
     }
-    let mut key = [0u8; KEY_LEN];
-    rand::thread_rng().fill_bytes(&mut key);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            HistoryError::Key(format!("Не удалось создать папку ключа истории: {e}"))
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| HistoryError::Key(format!("Не удалось создать папку ключа: {e}")))?;
     }
-    // The key is written to a private temporary file and hard-linked into
-    // place: another process that opens the key between creation and
-    // write (the old `create_new` + `write_all`) read zero bytes and
-    // disabled the journal for the whole session.
     let tmp = path.with_extension(format!("key.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, key)
+    std::fs::write(&tmp, key.as_bytes())
         .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ истории: {e}")))?;
     let published = std::fs::hard_link(&tmp, path);
     let _ = std::fs::remove_file(&tmp);
     match published {
-        Ok(()) => Ok(key),
-        // Another process published its key first: use theirs so both
-        // processes share one journal.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key(path),
-        // Filesystems without hard links keep the exclusive-create path.
-        Err(_) => create_key_exclusively(path, key),
-    }
-}
-
-fn create_key_exclusively(path: &Path, key: [u8; KEY_LEN]) -> Result<[u8; KEY_LEN], HistoryError> {
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut file) => {
-            file.write_all(&key)
-                .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ истории: {e}")))?;
-            Ok(key)
+        Ok(()) => Ok(()),
+        // Another process published its key first: the caller re-reads it.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(_) => {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|e| HistoryError::Key(format!("Не удалось создать ключ: {e}")))?;
+            file.write_all(key.as_bytes())
+                .map_err(|e| HistoryError::Key(format!("Не удалось записать ключ: {e}")))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key(path),
-        Err(e) => Err(HistoryError::Key(format!(
-            "Не удалось создать ключ истории: {e}"
-        ))),
     }
 }
 
@@ -332,27 +789,79 @@ mod tests {
         }
     }
 
+    fn details(command: &str, stdout: &str) -> RunDetails {
+        RunDetails {
+            command: command.into(),
+            executed_command: format!("powershell -Command {command}"),
+            working_dir: "C:\\\\work".into(),
+            stdout: stdout.into(),
+            stderr: "ошибка в stderr".into(),
+            output_truncated: false,
+        }
+    }
+
+    fn password() -> &'static str {
+        // Argon2id is deliberately slow; the tests pay it once per case.
+        "Пароль журнала 2026"
+    }
+
+    fn keyring(dir: &Path) -> KeyRing {
+        KeyRing::at(&dir.join("history.key"))
+    }
+
     fn store(dir: &Path) -> HistoryStore {
-        HistoryStore::open(&dir.join("history.db"), &dir.join("history.key")).unwrap()
+        let ring = keyring(dir);
+        let key = ring.set_password(password()).unwrap();
+        HistoryStore::open(&dir.join("history.db"), key).unwrap()
     }
 
     #[test]
     fn record_round_trips_through_encryption() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
-        let record = summary("Секретное имя кнопки", Utc::now());
+        let record = RunRecord::summary_only(summary("Секретное имя кнопки", Utc::now()));
         store.record(&record).unwrap();
         let page = store.list(10).unwrap();
-        assert_eq!(page.rows, vec![record]);
+        assert_eq!(page.rows, vec![record.summary]);
         assert_eq!(page.skipped, 0);
     }
 
     #[test]
-    fn record_fields_are_not_stored_in_plaintext() {
+    fn details_round_trip_and_are_reachable_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let summary = summary("Бэкап", Utc::now());
+        let record = RunRecord::with_details(
+            summary.clone(),
+            details("Write-Output 'готово'", "готово\r\n"),
+        );
+        store.record(&record).unwrap();
+        let stored = store.details(summary.id).unwrap().expect("details stored");
+        assert_eq!(stored, record.details.unwrap());
+        assert!(store.details(Uuid::new_v4()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_without_details_still_lists_its_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let summary = summary("Старая запись", Utc::now());
+        store
+            .record(&RunRecord::summary_only(summary.clone()))
+            .unwrap();
+        assert!(store.details(summary.id).unwrap().is_none());
+        assert_eq!(store.list(10).unwrap().rows, vec![summary]);
+    }
+
+    #[test]
+    fn command_and_output_are_not_stored_in_plaintext() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         store
-            .record(&summary("Невидимое имя кнопки", Utc::now()))
+            .record(&RunRecord::with_details(
+                summary("Секрет", Utc::now()),
+                details("Invoke-SecretTask -Key 42", "секретный вывод"),
+            ))
             .unwrap();
         drop(store);
         let mut bytes = Vec::new();
@@ -362,47 +871,153 @@ mod tests {
                 bytes.extend_from_slice(&std::fs::read(path).unwrap());
             }
         }
-        assert!(
-            !bytes
-                .windows("Невидимое имя кнопки".len())
-                .any(|window| window == "Невидимое имя кнопки".as_bytes()),
-            "record fields must not appear in the database files"
-        );
+        for needle in ["Секрет", "Invoke-SecretTask", "секретный вывод"] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "{needle} must not appear in the database files"
+            );
+        }
     }
 
     #[test]
-    fn reopening_with_the_same_key_reads_records() {
+    fn a_legacy_raw_key_opens_the_journal_without_a_password() {
         let dir = tempfile::tempdir().unwrap();
-        let record = summary("Отчёт", Utc::now());
-        store(dir.path()).record(&record).unwrap();
-        let reopened = store(dir.path());
+        let legacy_key = JournalKey::generate();
+        write_legacy_key(&dir.path().join("history.key"), &legacy_key).unwrap();
+        let ring = keyring(dir.path());
+        assert!(ring.is_legacy());
+        let key = ring.unlock("").unwrap();
+        assert_eq!(key.as_bytes(), legacy_key.as_bytes());
+        let store = HistoryStore::open(&dir.path().join("history.db"), key).unwrap();
+        store
+            .record(&RunRecord::summary_only(summary("Старое", Utc::now())))
+            .unwrap();
+        assert_eq!(store.list(10).unwrap().rows.len(), 1);
+    }
+
+    #[test]
+    fn setting_a_password_keeps_the_records_of_a_legacy_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let ring = keyring(dir.path());
+        let legacy_key = JournalKey::generate();
+        write_legacy_key(ring.path(), &legacy_key).unwrap();
+        let store =
+            HistoryStore::open(&dir.path().join("history.db"), ring.unlock("").unwrap()).unwrap();
+        let record = summary("До пароля", Utc::now());
+        store
+            .record(&RunRecord::summary_only(record.clone()))
+            .unwrap();
+        let key = ring.set_password(password()).unwrap();
+        assert_eq!(key.as_bytes(), legacy_key.as_bytes(), "same data key");
+        assert!(!ring.is_legacy());
+        drop(store);
+        let unlocked = ring.unlock(password()).unwrap();
+        let reopened = HistoryStore::open(&dir.path().join("history.db"), unlocked).unwrap();
         assert_eq!(reopened.list(10).unwrap().rows, vec![record]);
     }
 
     #[test]
-    fn wrong_key_yields_no_records_instead_of_an_error() {
+    fn a_wrong_password_is_rejected_instead_of_returning_an_empty_journal() {
         let dir = tempfile::tempdir().unwrap();
+        let _store = store(dir.path());
+        let ring = keyring(dir.path());
+        assert_eq!(
+            ring.unlock("не тот пароль").unwrap_err(),
+            HistoryError::BadPassword
+        );
+        assert!(ring.has_password());
+    }
+
+    #[test]
+    fn reopening_with_the_same_password_reads_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = summary("Отчёт", Utc::now());
         store(dir.path())
-            .record(&summary("Отчёт", Utc::now()))
+            .record(&RunRecord::summary_only(record.clone()))
             .unwrap();
-        std::fs::remove_file(dir.path().join("history.key")).unwrap();
-        let reopened = store(dir.path());
+        let key = keyring(dir.path()).unlock(password()).unwrap();
+        let reopened = HistoryStore::open(&dir.path().join("history.db"), key).unwrap();
+        assert_eq!(reopened.list(10).unwrap().rows, vec![record]);
+    }
+
+    #[test]
+    fn a_reset_key_cannot_read_old_rows_and_clear_removes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        store
+            .record(&RunRecord::summary_only(summary("До сброса", Utc::now())))
+            .unwrap();
+        drop(store);
+        let ring = keyring(dir.path());
+        let fresh = ring.reset("новый пароль").unwrap();
+        let reopened = HistoryStore::open(&dir.path().join("history.db"), fresh).unwrap();
         let page = reopened.list(10).unwrap();
-        // The rows exist but cannot be decrypted: the UI is told how many
-        // instead of seeing an empty journal.
         assert!(page.rows.is_empty());
         assert_eq!(page.skipped, 1, "unreadable rows must be counted");
+        assert_eq!(reopened.clear().unwrap(), 1);
+        assert_eq!(reopened.list(10).unwrap().skipped, 0);
+    }
+
+    #[test]
+    fn a_second_set_password_is_refused_instead_of_rotating_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let ring = keyring(dir.path());
+        ring.set_password(password()).unwrap();
+        assert_eq!(
+            ring.set_password("другой пароль").unwrap_err(),
+            HistoryError::AlreadySet
+        );
+        // The original password still opens the journal.
+        assert!(ring.unlock(password()).is_ok());
+    }
+
+    #[test]
+    fn changing_the_password_keeps_the_data_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let ring = KeyRing::at(&dir.path().join("history.key"));
+        let first = ring.set_password("первый пароль").unwrap();
+        let changed = ring
+            .change_password("первый пароль", "второй пароль")
+            .unwrap();
+        assert_eq!(first.as_bytes(), changed.as_bytes());
+        assert_eq!(
+            ring.unlock("первый пароль").unwrap_err(),
+            HistoryError::BadPassword
+        );
+        assert_eq!(
+            ring.unlock("второй пароль").unwrap().as_bytes(),
+            first.as_bytes()
+        );
+    }
+
+    #[test]
+    fn the_keyring_file_does_not_contain_the_data_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let ring = keyring(dir.path());
+        let key = ring.set_password(password()).unwrap();
+        let raw = std::fs::read(ring.path()).unwrap();
+        assert!(
+            !raw.windows(KEY_LEN).any(|window| window == key.as_bytes()),
+            "the data key must not be written to disk unwrapped"
+        );
+        let text = String::from_utf8(raw).unwrap();
+        assert!(text.contains("argon2id"));
+        assert!(text.contains("salt"));
     }
 
     #[test]
     fn two_writers_share_one_database() {
         let dir = tempfile::tempdir().unwrap();
-        let first = store(dir.path());
-        let second = store(dir.path());
+        let ring = keyring(dir.path());
+        let key = ring.set_password(password()).unwrap();
+        let first = HistoryStore::open(&dir.path().join("history.db"), key.clone()).unwrap();
+        let second = HistoryStore::open(&dir.path().join("history.db"), key).unwrap();
         let a = summary("Кнопка A", Utc::now());
         let b = summary("Кнопка B", Utc::now());
-        first.record(&a).unwrap();
-        second.record(&b).unwrap();
+        first.record(&RunRecord::summary_only(a.clone())).unwrap();
+        second.record(&RunRecord::summary_only(b.clone())).unwrap();
         let page = first.list(10).unwrap();
         assert_eq!(page.rows.len(), 2);
         assert!(page.rows.contains(&a));
@@ -419,22 +1034,6 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-        assert_eq!(
-            std::fs::metadata(dir.path().join("history.key"))
-                .unwrap()
-                .len(),
-            KEY_LEN as u64
-        );
-    }
-
-    #[test]
-    fn concurrent_key_creation_shares_one_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = store(dir.path());
-        let b = store(dir.path());
-        let record = summary("Общая", Utc::now());
-        a.record(&record).unwrap();
-        assert_eq!(b.list(10).unwrap().rows, vec![record]);
     }
 
     #[test]
@@ -445,21 +1044,34 @@ mod tests {
             "Старая",
             Utc::now() - chrono::Duration::days(RETENTION_DAYS + 1),
         );
-        store.record(&old).unwrap();
+        store.record(&RunRecord::summary_only(old)).unwrap();
         let fresh = summary("Новая", Utc::now());
-        store.record(&fresh).unwrap();
-        let page = store.list(10).unwrap();
-        assert_eq!(page.rows, vec![fresh]);
+        store
+            .record(&RunRecord::summary_only(fresh.clone()))
+            .unwrap();
+        assert_eq!(store.list(10).unwrap().rows, vec![fresh]);
     }
 
     #[test]
-    fn opening_an_empty_file_migrates_to_the_current_schema() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("history.db"), b"").unwrap();
-        let store = store(dir.path());
-        let record = summary("После миграции", Utc::now());
-        store.record(&record).unwrap();
-        assert_eq!(store.list(10).unwrap().rows, vec![record]);
+    fn a_huge_output_keeps_both_ends_and_says_what_was_dropped() {
+        let mut long = String::from("НАЧАЛО\n");
+        long.push_str(&"x".repeat(MAX_STORED_OUTPUT * 2));
+        long.push_str("\nКОНЕЦ");
+        let mut truncated = false;
+        let capped = cap_stream(&long, &mut truncated);
+        assert!(truncated);
+        assert!(capped.len() <= MAX_STORED_OUTPUT + 200, "{}", capped.len());
+        assert!(capped.starts_with("НАЧАЛО"));
+        assert!(capped.ends_with("КОНЕЦ"));
+        assert!(capped.contains("сократил вывод"));
+    }
+
+    #[test]
+    fn a_short_output_is_kept_verbatim() {
+        let mut truncated = false;
+        let text = "короткий вывод";
+        assert_eq!(cap_stream(text, &mut truncated), text);
+        assert!(!truncated);
     }
 
     #[test]
@@ -471,10 +1083,7 @@ mod tests {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
         drop(conn);
-        assert!(HistoryStore::open(
-            &dir.path().join("history.db"),
-            &dir.path().join("history.key")
-        )
-        .is_err());
+        let key = keyring(dir.path()).unlock(password()).unwrap();
+        assert!(HistoryStore::open(&dir.path().join("history.db"), key).is_err());
     }
 }

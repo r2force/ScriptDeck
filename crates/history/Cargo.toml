@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 aes-gcm = "0.10"
+# Password-based key derivation for the journal keyring.
+argon2 = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
