@@ -364,6 +364,12 @@ fn remove_installed_files(layout: &InstallLayout) -> Result<(), String> {
 }
 
 fn grant_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
+    // N-10: отклоняем reparse points/symlink/junction ДО любого вызова icacls:
+    // иначе `icacls /T` и сами правки ACL уйдут по ссылке пользователя в чужой
+    // каталог. `/L` в icacls дополнительно запрещает переход по ссылкам.
+    for rel in ["", deck_core::HISTORY_DIR_RELATIVE, "tmp", "log"] {
+        ensure_no_reparse_in_tree(root, Path::new(rel))?;
+    }
     // N-20: только чтение на корень без `/T` — иначе `icacls` обходит весь
     // `data/webview` (профиль WebView2 с занятыми файлами работающего окна).
     // `(OI)(CI)` наследуется дочерними папками и файлами (`config/deck.json`,
@@ -377,6 +383,7 @@ fn grant_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
             "/grant",
             &format!("{VIRTUAL_ACCOUNT}:(OI)(CI)RX"),
             "/C",
+            "/L",
         ],
     )?;
     // `M` — только истории в `data/history`, `tmp` и `log`, но НЕ всей `data`.
@@ -384,6 +391,7 @@ fn grant_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
         let dir_path = root.join(dir);
         fs::create_dir_all(&dir_path)
             .map_err(|e| format!("Не удалось подготовить папку {}: {e}", dir_path.display()))?;
+        ensure_no_reparse_in_tree(&dir_path, Path::new(""))?;
         let dir_s = dir_path.to_string_lossy().into_owned();
         run_tool(
             tool,
@@ -394,6 +402,7 @@ fn grant_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
                 &format!("{VIRTUAL_ACCOUNT}:(OI)(CI)M"),
                 "/T",
                 "/C",
+                "/L",
             ],
         )?;
     }
@@ -401,12 +410,102 @@ fn grant_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
 }
 
 fn revoke_service_acl<T: Tool>(tool: &T, root: &Path) -> Result<(), String> {
+    ensure_no_reparse_in_tree(root, Path::new(""))?;
     let root_s = root.to_string_lossy().into_owned();
     run_tool(
         tool,
         "icacls.exe",
-        &[root_s.as_str(), "/remove", VIRTUAL_ACCOUNT, "/T", "/C"],
+        &[
+            root_s.as_str(),
+            "/remove",
+            VIRTUAL_ACCOUNT,
+            "/T",
+            "/C",
+            "/L",
+        ],
     )
+}
+
+/// Returns `Err` if `root` or any existing prefix of `root.join(relative)`
+/// is a symlink / junction / reparse point. Non-existing tail components are
+/// fine (they will be created normally inside an already verified parent).
+fn ensure_no_reparse_in_tree(root: &Path, relative: &Path) -> Result<(), String> {
+    use std::path::Component;
+    reject_reparse_point(root)?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                current.push(part);
+                reject_reparse_point(&current)?;
+            }
+            _ => return Err("Недопустимый относительный путь для проверки прав".into()),
+        }
+    }
+    Ok(())
+}
+
+fn reject_reparse_point(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if is_reparse_or_symlink(&meta) => Err(format!(
+            "Папка является ссылкой (junction/symlink), изменение прав запрещено: {}",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Не удалось проверить {}: {e}", path.display())),
+    }
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Where the elevated helper (`--install-service` / `--uninstall-service`)
+/// keeps its log (N-10). It is deliberately OUTSIDE the portable folder: there
+/// the elevated process never calls `PortablePaths::beside`, never touches
+/// `tmp/` and never writes `log/app.log`.
+pub fn helper_log_dir(program_data: &std::ffi::OsStr) -> PathBuf {
+    PathBuf::from(program_data).join("ScriptDeck")
+}
+
+/// Creates the helper log directory with an ACL giving Full Control only to
+/// SYSTEM (`*S-1-5-18`) and BUILTIN\Administrators (`*S-1-5-32-544`) and
+/// removing inherited rights, then appends `line` to `install.log`.
+pub fn write_helper_log<T: Tool>(tool: &T, dir: &Path, line: &str) -> Result<(), String> {
+    if let Some(parent) = dir.parent() {
+        ensure_no_reparse_in_tree(parent, Path::new(""))?;
+    }
+    ensure_no_reparse_in_tree(dir, Path::new(""))?;
+    fs::create_dir_all(dir).map_err(|e| format!("Не удалось создать {}: {e}", dir.display()))?;
+    ensure_no_reparse_in_tree(dir, Path::new(""))?;
+    let dir_s = dir.to_string_lossy().into_owned();
+    run_tool(
+        tool,
+        "icacls.exe",
+        &[
+            dir_s.as_str(),
+            "/inheritance:r",
+            "/grant",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "/C",
+            "/L",
+        ],
+    )?;
+    crate::append_log(&dir.join("install.log"), line)
+        .map_err(|e| format!("Не удалось записать install.log: {e}"))
 }
 
 /// Registers and starts the service, rolling back on every failure.
@@ -1300,6 +1399,121 @@ mod tests {
                     && !call.split(' ').any(|p| p == "/T")),
             "RX на корень должен идти без /T: {icacls:?}"
         );
+        for call in &icacls {
+            assert!(
+                call.split(' ').any(|p| p == "/L"),
+                "в icacls должен быть /L: {call}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn icacls_refuses_symlinked_tmp_data_or_log_before_running_any_command() {
+        use std::os::unix::fs::symlink;
+
+        for rel in ["tmp", "log", "data"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("Portable");
+            let victim = dir.path().join("Victim");
+            fs::create_dir_all(&root).unwrap();
+            fs::create_dir_all(&victim).unwrap();
+            fs::write(victim.join("sentinel"), b"untouched").unwrap();
+            symlink(&victim, root.join(rel)).unwrap();
+
+            let tool = FakeTool::new(|_, _, _| Ok(ok_output()));
+            let err = grant_service_acl(&tool, &root).unwrap_err();
+            assert!(err.contains("ссылкой"), "{rel}: {err}");
+            assert!(
+                tool.calls().is_empty(),
+                "ни одного icacls/sc вызова при symlink на {rel}: {:?}",
+                tool.calls()
+            );
+            assert_eq!(
+                fs::read_dir(&victim).unwrap().count(),
+                1,
+                "в цель ссылки ничего не создано ({rel})"
+            );
+        }
+    }
+
+    #[test]
+    fn helper_log_goes_to_programdata_acl_only_admins_and_symlinks_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let program_data = dir.path().join("ProgramData");
+        fs::create_dir_all(&program_data).unwrap();
+        let helper_dir = helper_log_dir(program_data.as_os_str());
+        assert_eq!(helper_dir, program_data.join("ScriptDeck"));
+        assert!(!helper_dir.starts_with(dir.path().join("Portable")));
+
+        let tool = FakeTool::new(|_, _, _| Ok(ok_output()));
+        write_helper_log(&tool, &helper_dir, "elevated install-service: ok").unwrap();
+        write_helper_log(&tool, &helper_dir, "elevated uninstall-service: ok").unwrap();
+
+        let content = fs::read_to_string(helper_dir.join("install.log")).unwrap();
+        assert!(content.contains("elevated install-service: ok"));
+        assert!(content.contains("elevated uninstall-service: ok"));
+
+        let calls = tool.calls();
+        assert_eq!(calls.len(), 2, "один icacls на каждый вызов: {calls:?}");
+        for call in &calls {
+            let tokens: Vec<&str> = call.split(' ').collect();
+            assert!(tokens.contains(&"/inheritance:r"));
+            assert!(tokens.contains(&"*S-1-5-18:(OI)(CI)F"), "SYSTEM F: {call}");
+            assert!(
+                tokens.contains(&"*S-1-5-32-544:(OI)(CI)F"),
+                "Administrators F: {call}"
+            );
+            assert!(tokens.contains(&"/L"));
+            assert!(
+                !tokens.iter().any(|t| t.contains("S-1-5-32-545")),
+                "обычным пользователям права не выдаются: {call}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_log_refuses_symlinked_helper_dir_and_writes_nothing_into_target() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let program_data = dir.path().join("ProgramData");
+        let victim = dir.path().join("Victim");
+        fs::create_dir_all(&program_data).unwrap();
+        fs::create_dir_all(&victim).unwrap();
+        let helper_dir = helper_log_dir(program_data.as_os_str());
+        symlink(&victim, &helper_dir).unwrap();
+
+        let tool = FakeTool::new(|_, _, _| Ok(ok_output()));
+        assert!(write_helper_log(&tool, &helper_dir, "boom").is_err());
+        assert!(tool.calls().is_empty());
+        assert!(!victim.join("install.log").exists());
+    }
+
+    #[test]
+    fn elevated_main_branch_does_not_call_portable_paths_beside() {
+        let main_src = include_str!("main.rs");
+        let start = main_src
+            .find("if install || uninstall {")
+            .expect("блок --install-service в main.rs");
+        let end = main_src[start..]
+            .find("    // The panel is a singleton:")
+            .map(|rel| start + rel)
+            .expect("конец блока helper");
+        let code: Vec<&str> = main_src[start..end]
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
+        let code = code.join("\n");
+        assert!(
+            !code.contains("PortablePaths::beside"),
+            "elevated helper не должен вызывать PortablePaths::beside"
+        );
+        assert!(
+            !code.contains("log_app("),
+            "elevated helper не должен писать в log/app.log папки приложения"
+        );
+        assert!(code.contains("write_helper_log"));
     }
 
     #[test]

@@ -390,23 +390,25 @@ fn main() {
                 Some(root) => windows_service::elevated_action(install, root),
                 None => Err("Не указан каталог данных приложения".to_owned()),
             };
-            // The elevated helper only shows a message box, so its
-            // outcome is also appended to the app log: the text must be
-            // copyable from log/app.log (user complaint 6).
-            if let Ok(exe) = std::env::current_exe() {
-                if let Ok(paths) = PortablePaths::beside(&exe) {
-                    let outcome = match &result {
-                        Ok(()) => "ok".to_owned(),
-                        Err(error) => error.clone(),
-                    };
-                    log_app(
-                        &paths,
-                        &format!(
-                            "elevated {op} for service {}: {outcome}",
-                            scriptdeck::service_ops::SERVICE_NAME
-                        ),
-                    );
-                }
+            // N-10: elevated-процесс НЕ вызывает PortablePaths::beside и НЕ
+            // пишет в log/app.log папки приложения (от пользователя: там можно
+            // подменить `tmp`/`log` ссылкой или занятым файлом). Лог helper —
+            // только в `%ProgramData%\ScriptDeck\install.log` с правами
+            // записи только для SYSTEM и Администраторов.
+            let outcome = match &result {
+                Ok(()) => "ok".to_owned(),
+                Err(error) => error.clone(),
+            };
+            if let Some(program_data) = std::env::var_os("ProgramData") {
+                let dir = scriptdeck::service_ops::helper_log_dir(&program_data);
+                let _ = scriptdeck::service_ops::write_helper_log(
+                    &windows_service::RealTool,
+                    &dir,
+                    &format!(
+                        "elevated {op} for service {}: {outcome}",
+                        scriptdeck::service_ops::SERVICE_NAME
+                    ),
+                );
             }
             windows_service::report_elevated_result(&result);
             if result.is_err() {
