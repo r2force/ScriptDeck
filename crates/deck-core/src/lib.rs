@@ -19,6 +19,18 @@ use uuid::Uuid;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Максимальная длина текста команды одной кнопки в байтах UTF-8 (32 КиБ).
+/// План восстановления при превышении: чтение не меняет файл на диске, а берёт
+/// `.json.bak`; при следующей записи старый `deck.json` сохраняется рядом как
+/// `.json.corrupt`, откуда команду можно вернуть вручную, сократив её.
+pub const MAX_COMMAND_BYTES: usize = 32 * 1024;
+
+/// Максимальный размер файла `deck.json` (8 МиБ). 64 кнопки с командами до
+/// 32 КиБ занимают около 2 МиБ в обычном тексте; 8 МиБ оставляют запас на
+/// JSON-экранирование. `save_deck_within` проверяет размер сериализованного
+/// файла до записи, поэтому сохранённая панель всегда читается обратно.
+pub const MAX_DECK_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// How long a save may wait for another process holding the panel lock.
 pub const LOCK_WAIT: Duration = Duration::from_secs(4);
 const LOCK_POLL: Duration = Duration::from_millis(40);
@@ -112,6 +124,12 @@ impl Deck {
             }
             if b.command.trim().is_empty() {
                 return Err(format!("У кнопки «{}» нет команды", b.name));
+            }
+            if b.command.len() > MAX_COMMAND_BYTES {
+                return Err(format!(
+                    "Команда кнопки «{}» слишком длинная: больше 32 КБ",
+                    b.name
+                ));
             }
             if b.timeout_seconds == 0 || b.timeout_seconds > 86_400 {
                 return Err("Тайм-аут должен быть от 1 до 86400 секунд".into());
@@ -259,6 +277,9 @@ impl PortablePaths {
 
 /// Parses and validates a panel file. Pure read: no copies, no writes.
 fn read_valid(path: &Path) -> Option<Deck> {
+    if !fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_DECK_FILE_BYTES) {
+        return None;
+    }
     let text = fs::read_to_string(path).ok()?;
     let deck: Deck = serde_json::from_str(&text).ok()?;
     deck.validate().ok()?;
@@ -270,6 +291,9 @@ fn read_valid(path: &Path) -> Option<Deck> {
 /// only a category and a position; validation messages carry names, not
 /// commands.
 fn read_error(path: &Path) -> String {
+    if fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_DECK_FILE_BYTES) {
+        return "Файл панели повреждён: размер больше 8 МБ".into();
+    }
     match fs::read_to_string(path) {
         Err(e) => format!("Не удалось прочитать панель: {e}"),
         Ok(text) => match serde_json::from_str::<Deck>(&text) {
@@ -349,6 +373,9 @@ pub fn save_deck_within(path: &Path, deck: &Deck, wait: Duration) -> Result<u64,
         let mut saved = deck.clone();
         saved.revision = deck.revision + 1;
         let bytes = serde_json::to_vec_pretty(&saved).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_DECK_FILE_BYTES {
+            return Err("Панель слишком большая для сохранения: больше 8 МБ".into());
+        }
         let parent = path
             .parent()
             .ok_or_else(|| "Путь к панели не может быть пустым".to_string())?;
@@ -781,6 +808,96 @@ mod tests {
         let fresh = load_deck_detailed(&missing).unwrap();
         assert!(!fresh.recovered);
         assert_eq!(fresh.deck, Deck::default());
+    }
+
+    #[test]
+    fn command_length_and_file_size_limits_hold_and_old_panels_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.json");
+        let mut deck = valid_deck();
+
+        // Ровно 32 КиБ команды — ещё допустимо.
+        let tail = "x".repeat(MAX_COMMAND_BYTES - "Write-Output ".len());
+        deck.buttons[0].command = format!("Write-Output {tail}");
+        assert_eq!(deck.buttons[0].command.len(), MAX_COMMAND_BYTES);
+        assert!(deck.validate().is_ok());
+        save_deck(&path, &deck).unwrap();
+        assert!(load_deck(&path).is_ok());
+
+        // На один байт длиннее — отклоняется и на записи, и на чтении, без текста команды.
+        deck.buttons[0].command.push('x');
+        let err = deck.validate().unwrap_err();
+        assert!(err.contains("слишком длинная"), "{err}");
+        assert!(
+            !err.contains("Write-Output"),
+            "ошибка не должна цитировать команду: {err}"
+        );
+        assert!(save_deck(&path, &deck).is_err());
+
+        // Если такой файл появился на диске в обход сохранения без `.bak` —
+        // диагностика без текста команды; при наличии `.bak` — восстановление.
+        fs::write(&path, serde_json::to_vec_pretty(&deck).unwrap()).unwrap();
+        let read_err = load_deck_detailed(&path).unwrap_err();
+        assert!(read_err.contains("слишком длинная"), "{read_err}");
+        assert!(!read_err.contains("Write-Output"), "{read_err}");
+
+        let mut clean = valid_deck();
+        // Первое сохранение делает исправный deck.json (битый сохранится в .corrupt).
+        save_deck(&path, &clean).unwrap();
+        clean.revision = load_deck(&path).unwrap().revision;
+        clean.buttons[0].command = "Write-Output ok".into();
+        save_deck(&path, &clean).unwrap(); // deck.json и .bak теперь исправны
+        let mut bad = clean.clone();
+        bad.revision = load_deck(&path).unwrap().revision;
+        bad.buttons[0].command = "Write-Output ".to_string() + &"x".repeat(MAX_COMMAND_BYTES);
+        fs::write(&path, serde_json::to_vec_pretty(&bad).unwrap()).unwrap();
+        let detailed = load_deck_detailed(&path).unwrap();
+        assert!(detailed.recovered);
+        assert_eq!(
+            detailed.deck,
+            load_deck(&path.with_extension("json.bak")).unwrap()
+        );
+
+        // Файл больше MAX_DECK_FILE_BYTES тоже не уходит в чтение целиком.
+        let big_path = dir.path().join("huge.json");
+        let oversized = vec![b' '; (MAX_DECK_FILE_BYTES as usize) + 1];
+        fs::write(&big_path, &oversized).unwrap();
+        assert!(load_deck_detailed(&big_path).is_err());
+        fs::remove_file(&big_path).unwrap();
+
+        // Старые данные: `deck.json` старого формата (без поля `elevated`,
+        // обычный многострочный скрипт PowerShell) по-прежнему читается и валиден.
+        let legacy_json = r#"{
+  "version": 1,
+  "revision": 3,
+  "columns": 4,
+  "rows": 2,
+  "buttonSize": 100,
+  "buttons": [
+    {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "name": "Ночная копия",
+      "icon": 0,
+      "color": 0,
+      "shell": "powershell",
+      "command": "Copy-Item -Path 'C:\\Data\\*' -Destination 'D:\\Backup' -Recurse -Force\nWrite-Host 'Готово'",
+      "workingDir": "C:\\Scripts",
+      "timeoutSeconds": 300,
+      "confirm": true,
+      "cron": "0 20 * * *",
+      "enabled": true
+    }
+  ]
+}"#;
+        let legacy_path = dir.path().join("legacy.json");
+        fs::write(&legacy_path, legacy_json).unwrap();
+        let legacy = load_deck_detailed(&legacy_path).unwrap();
+        assert!(!legacy.recovered);
+        assert_eq!(legacy.deck.revision, 3);
+        assert_eq!(legacy.deck.buttons.len(), 1);
+        assert!(!legacy.deck.buttons[0].elevated);
+        assert!(legacy.deck.buttons[0].command.contains("Copy-Item"));
+        assert_eq!(load_deck(&legacy_path).unwrap(), legacy.deck);
     }
 
     #[test]
