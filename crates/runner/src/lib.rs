@@ -1008,6 +1008,7 @@ mod tests {
             confirm: false,
             cron: None,
             enabled: true,
+            elevated: false,
         };
         write_script(&path, &button).unwrap();
         let text = fs::read_to_string(path).unwrap();
