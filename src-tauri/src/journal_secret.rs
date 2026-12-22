@@ -77,8 +77,7 @@ mod platform {
             if ok == 0 {
                 return Err(Error::last_os_error().to_string());
             }
-            let blob =
-                std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+            let blob = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
             let _ = LocalFree(output.pbData as *mut std::ffi::c_void);
             Ok(blob)
         }
@@ -109,8 +108,7 @@ mod platform {
             if ok == 0 {
                 return Err(Error::last_os_error().to_string());
             }
-            let bytes =
-                std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+            let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
             let _ = LocalFree(output.pbData as *mut std::ffi::c_void);
             JournalKey::from_bytes(&bytes).map_err(|e| e.to_string())
         }
@@ -132,8 +130,7 @@ mod platform {
         // A temporary file plus a rename: the service never reads a half
         // written key and cannot fail a run because of a partial write.
         let tmp = target.with_extension(format!("secret.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, &blob)
-            .map_err(|e| format!("Не удалось записать ключ службы: {e}"))?;
+        std::fs::write(&tmp, &blob).map_err(|e| format!("Не удалось записать ключ службы: {e}"))?;
         std::fs::rename(&tmp, &target).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("Не удалось сохранить ключ службы: {e}")

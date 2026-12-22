@@ -63,6 +63,15 @@ impl Journal {
         }
     }
 
+    /// The same journal with a cheap key derivation: unit tests only, never
+    /// for a journal the user will keep.
+    #[doc(hidden)]
+    pub fn for_tests(paths: &PortablePaths) -> Self {
+        let mut journal = Self::new(paths);
+        journal.keyring = KeyRing::for_tests(&paths.history_key());
+        journal
+    }
+
     pub fn status(&self) -> JournalStatus {
         let opened = self.guard(&self.opened);
         JournalStatus {
@@ -127,8 +136,8 @@ impl Journal {
         // Clearing runs through a store opened with the new key: any key can
         // delete rows, and this way the old ciphertext is gone before the
         // journal is listed again.
-        let store = HistoryStore::open(&self.db_path, key.clone())
-            .map_err(|error| error.to_string())?;
+        let store =
+            HistoryStore::open(&self.db_path, key.clone()).map_err(|error| error.to_string())?;
         store.clear().map_err(|error| error.to_string())?;
         self.open(key)?;
         Ok(self.status())
@@ -188,8 +197,8 @@ impl Journal {
     }
 
     fn open(&self, key: JournalKey) -> Result<(), String> {
-        let store = HistoryStore::open(&self.db_path, key.clone())
-            .map_err(|error| error.to_string())?;
+        let store =
+            HistoryStore::open(&self.db_path, key.clone()).map_err(|error| error.to_string())?;
         // The service cannot type the password: seal the same key for this
         // machine so scheduled runs keep reaching the journal. A failure here
         // only disables that, never the user's own journal.
@@ -281,7 +290,7 @@ mod tests {
     #[test]
     fn a_fresh_journal_has_no_password_and_is_locked() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(&paths(dir.path()));
+        let journal = Journal::for_tests(&paths(dir.path()));
         let status = journal.status();
         assert!(!status.password && !status.unlocked && !status.legacy);
         let page = journal.page(10).unwrap();
@@ -291,7 +300,7 @@ mod tests {
     #[test]
     fn setting_a_password_opens_the_journal_and_stores_details() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(&paths(dir.path()));
+        let journal = Journal::for_tests(&paths(dir.path()));
         let status = journal.set_password("пароль журнала").unwrap();
         assert!(status.password && status.unlocked);
         let record = record("Бэкап", "Write-Output 'готово'");
@@ -306,7 +315,7 @@ mod tests {
     #[test]
     fn a_locked_journal_keeps_finished_runs_in_memory_and_writes_them_on_unlock() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(&paths(dir.path()));
+        let journal = Journal::for_tests(&paths(dir.path()));
         journal.set_password("пароль журнала").unwrap();
         journal.lock();
         let record = record("Пока закрыт", "Get-Date");
@@ -326,7 +335,7 @@ mod tests {
     #[test]
     fn a_wrong_password_keeps_the_journal_closed() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(&paths(dir.path()));
+        let journal = Journal::for_tests(&paths(dir.path()));
         journal.set_password("пароль журнала").unwrap();
         journal.lock();
         let error = journal.unlock("не тот пароль").unwrap_err();
@@ -337,7 +346,7 @@ mod tests {
     #[test]
     fn changing_the_password_keeps_the_records() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(&paths(dir.path()));
+        let journal = Journal::for_tests(&paths(dir.path()));
         journal.set_password("первый").unwrap();
         let record = record("До смены", "Get-Date");
         journal.record(record.clone());
@@ -348,7 +357,7 @@ mod tests {
     #[test]
     fn a_reset_removes_every_record_and_needs_the_new_password() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(&paths(dir.path()));
+        let journal = Journal::for_tests(&paths(dir.path()));
         journal.set_password("старый").unwrap();
         journal.record(record("До сброса", "Get-Date"));
         journal.reset("новый").unwrap();
@@ -362,7 +371,7 @@ mod tests {
     #[test]
     fn the_pending_queue_is_bounded() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(&paths(dir.path()));
+        let journal = Journal::for_tests(&paths(dir.path()));
         for index in 0..MAX_PENDING + 5 {
             journal.record(record(&format!("Запуск {index}"), "Get-Date"));
         }
