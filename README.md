@@ -130,4 +130,4 @@ sc delete ScriptDeck
 
 Встроенные демонстрационные команды можно восстановить кнопкой **Восстановить примеры** в настройках. Примеры добавляются с выключенным расписанием: включите его вручную после проверки команд. До запуска проверьте содержимое команд и пути к скриптам в редакторе.
 
-MIT License. См. [LICENSE](LICENSE) и [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+GNU General Public License v3.0 only (GPL-3.0-only). См. [LICENSE](LICENSE) и [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
