@@ -1,6 +1,6 @@
 # ScriptDeck · карта проверок
 
-Правила — [AGENTS](../AGENTS.md). Общий прогон — `scripts/check.sh` / `scripts/check.ps1`. Цель — [план](../plan/rust/public/ScriptDeck-plan.md). Текущее состояние — [observations](observations.md). Запуск — [recipes](recipes.md). Фактически автоматизированные шаги — [workflow](../.github/workflows/ci.yml). При расхождении не выбирать удобный вариант: отметить разницу и обновить связанные инструкции вместе с изменением.
+Правила — [AGENTS](../AGENTS.md). Общий прогон — `scripts/check.sh` / `scripts/check.ps1`. Цель — [план](../plan/rust/public/ScriptDeck-plan.md). Текущее состояние — [observations](observations.md). Запуск — [recipes](recipes.md). Ручная приёмка на изолированной Windows VM (UAC, SCM, WebView2, ZIP) — [vm-acceptance](vm-acceptance.md). Фактически автоматизированные шаги — [workflow](../.github/workflows/ci.yml). При расхождении не выбирать удобный вариант: отметить разницу и обновить связанные инструкции вместе с изменением.
 
 | Изменение | Минимальное доказательство для PR |
 |---|---|

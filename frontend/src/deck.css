@@ -392,6 +392,9 @@
   overflow: hidden;
   background: #191a20;
 }
+.logBox.spaced {
+  margin-bottom: 12px;
+}
 .entry {
   display: grid;
   grid-template-columns: 30% 20% 15% 17% 1fr 16px;
